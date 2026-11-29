@@ -1,5 +1,5 @@
 {
- "version": "1.9.1",
- "notes": "복합기로 스캔한 PDF의 글자·표가 안 보이던 문제 수정",
+ "version": "2.0.0",
+ "notes": "나누기 6방식·가위 미리보기, 책 보기, 인쇄 미리보기·모아찍기·소책자, 탭을 새 창으로, PDF 안 링크 클릭, 메뉴 아이콘, 안드로이드 앱(APK)",
  "setup": "https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso-Setup.exe"
 }

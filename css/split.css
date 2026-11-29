@@ -1,0 +1,55 @@
+/* PDF 나누기 확장 (js/split.js) — 클래스는 모두 sp- 로 시작 (© 2026 GLORY KIM) */
+.m-box.sp-wide{width:min(1080px,100%)}
+.sp-root{display:flex;flex-direction:column;gap:10px}
+.sp-intro{margin:0}
+.sp-row{display:flex;align-items:center;gap:12px}
+.sp-lab{flex:0 0 190px;font-weight:600;font-size:14px}
+.sp-in{flex:1;display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.sp-in .inp{flex:1;min-width:120px;width:auto}
+.sp-in .muted{flex:1 1 100%}
+.sp-msg:empty{display:none}
+.sp-msg{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.sp-err{color:var(--err);font-weight:600;background:#fdecea;border:1px solid #f3b9b4;border-radius:8px;padding:8px 12px}
+.sp-note{color:#4a4f57;background:#f1f3f6;border-radius:8px;padding:6px 12px}
+.sp-sum{font-weight:700;font-size:14px}
+.sp-sum:empty{display:none}
+
+.sp-view{max-height:min(52vh,560px);overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:10px;display:flex;flex-direction:column;gap:2px}
+.sp-view[data-state="pending"] .sp-bundle,.sp-view[data-state="error"] .sp-bundle{opacity:.55}
+.sp-bundle{background:#fff;border:1.5px solid #c4c9d0;border-radius:10px;padding:8px 10px 10px}
+.sp-bundle.skip{background:#eceef1;border-style:dashed}
+.sp-bundle.skip .sp-pg{opacity:.45}
+.sp-bh{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:13px}
+.sp-no{display:inline-grid;place-items:center;min-width:24px;height:24px;padding:0 6px;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;font-size:12px}
+.sp-name{font-size:13.5px;word-break:break-all}
+.sp-cnt{color:var(--muted)}
+.sp-size{margin-left:auto;font-weight:600}
+.sp-size.over{color:var(--err)}
+.sp-skiptxt{color:var(--muted);font-weight:600}
+
+.sp-pages{display:flex;flex-wrap:wrap;align-items:flex-start;gap:0}
+.sp-pg{position:relative;width:78px;padding:0}
+.sp-th{width:78px;min-height:100px;background:#fff;display:grid;place-items:center;box-shadow:0 1px 4px #0003}
+.sp-th canvas{width:100%;height:auto;display:block}
+.sp-n{display:block;text-align:center;font-size:12px;color:var(--muted);padding-top:2px}
+
+/* 쪽 사이 틈(가위): 번들 안은 세로 틈, 번들 사이는 가로 줄 */
+.sp-gap{position:relative;flex:none;width:18px;height:100px;padding:0;border:0;background:transparent;color:var(--blue);display:grid;place-items:center;border-radius:4px}
+.sp-gap::before{content:"";position:absolute;top:2px;bottom:2px;left:50%;border-left:2px dashed #c4c9d0;transform:translateX(-50%);transition:.12s}
+.sp-gap svg{position:relative;background:#fff;border-radius:50%;opacity:0;transition:.12s}
+.sp-gap:hover,.sp-gap:focus-visible{background:var(--blue-l)}
+.sp-gap:hover::before,.sp-gap:focus-visible::before{border-left-color:var(--blue)}
+.sp-gap:hover svg,.sp-gap:focus-visible svg{opacity:1}
+@media (hover:none){.sp-gap{width:22px}.sp-gap svg{opacity:.55}}
+.sp-cut{display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;padding:0 12px;border:0;border-top:2px dashed var(--blue);border-bottom:2px dashed transparent;background:transparent;color:var(--blue);font-weight:600;font-size:12.5px;margin:2px 0}
+.sp-cut:hover,.sp-cut:focus-visible{background:var(--blue-l)}
+.sp-div{height:8px}
+
+@media (max-width:640px){
+  .sp-row{flex-direction:column;align-items:stretch;gap:4px}
+  .sp-lab{flex:none}
+  .sp-pg,.sp-th{width:62px}
+  .sp-th{min-height:80px}
+  .sp-gap{height:80px}
+  .sp-view{max-height:46vh}
+}

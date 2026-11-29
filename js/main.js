@@ -11,6 +11,7 @@ import * as R from './recent.js';
 import { initHome } from './home.js';
 import { initMenu } from './menubar.js';
 import { initUpdate } from './update.js';
+import * as WL from './winlink.js';
 
 const phone = V.isPhone;
 $$('[data-ic]').forEach(e => { e.innerHTML = icon(e.dataset.ic); });
@@ -78,6 +79,7 @@ function renderTabs() {
     h('button', { class: 'tclose', 'aria-label': d.name + ' 닫기', title: '탭 닫기 (Ctrl+W)', html: icon('x'), onclick: e => { e.stopPropagation(); closeTab(d.id); } }));
     el.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-pdfg-tab', String(d.id)); e.dataTransfer.effectAllowed = 'move'; el.classList.add('dragging'); });
     el.addEventListener('dragend', () => { el.classList.remove('dragging'); $$('.tab.doc', box).forEach(t => t.classList.remove('dropbefore', 'dropafter')); });
+    WL.attachTab(el, d.id, { move: moveToNewWindow, close: closeTab });   // 창 밖으로 끌어내기 · 우클릭 「새 창에서 열기」 (PC 전용)
     el.addEventListener('dragover', e => {
       if (!e.dataTransfer.types.includes('text/x-pdfg-tab')) return;
       e.preventDefault();
@@ -122,13 +124,71 @@ async function switchTo(id) {
   } catch (e) { toast(e.message || '문서를 열 수 없습니다', 'err'); }
   finally { b.close(); }
 }
-async function closeTab(id) {
+// 탭을 새 창으로 옮기기: 현재 바이트를 보낸 뒤 원래 탭을 닫는다.
+// 잃는 것 (doc.js currentBytes/flattenAll 기준): 편집 개체(텍스트 상자·서명·도장·도형·그림 등)가 하나라도 있으면 전부 쪽 내용으로 구워져
+// 새 창에서는 더 이상 옮기거나 고칠 수 없다. 교정(가림·모자이크) 표시가 있는 쪽은 그림으로 바뀐다. 실행 취소·다시 실행 이력은 넘어가지 않는다.
+// 이름 끝 글자의 받침에 맞는 조사 (한글 받침, 숫자·영문 읽는 소리 기준). 예: josa('가.pdf', '은', '는')
+const hasBatchim = str => {
+  const c = String(str).trim().slice(-1);
+  const cc = c.charCodeAt(0);
+  if (cc >= 0xAC00 && cc <= 0xD7A3) return (cc - 0xAC00) % 28 !== 0;
+  if (/[0136-8]/.test(c)) return true;
+  return /[lmnrLMNR]/.test(c);
+};
+const josa = (name, withB, noB) => hasBatchim(name) ? withB : noB;
+const moveLoss = rec => ({
+  obj: Object.values(rec.overlays || {}).some(l => l.length),
+  red: D.hasRedact(rec.overlays),
+  hist: (rec.hist?.length || 0) + (rec.fut?.length || 0) > 0,
+});
+const moveLossLines = l => {
+  const t = [];
+  if (l.obj) t.push('편집한 개체는 문서에 고정되어 새 창에서 더 이상 옮기거나 고칠 수 없습니다.');
+  if (l.red) t.push('표시한 교정(가림·모자이크)이 적용되어 해당 쪽은 그림으로 바뀌며 되돌릴 수 없습니다.');
+  if (l.obj || l.hist) t.push('실행 취소 이력도 넘어가지 않습니다.');
+  return t;
+};
+const confirmMove = (name, lines) => new Promise(res => {
+  let ok = false;
+  modal({
+    title: '새 창으로 옮기기',
+    body: h('div', {}, h('p', {}, `「${name}」${josa(name, '을', '를')} 새 창으로 옮기면 다음과 같이 됩니다.`), h('ul', {}, lines.map(t => h('li', {}, t))), h('p', { class: 'muted' }, '원래 창의 이 탭은 닫힙니다.')),
+    actions: [{ label: '취소' }, { label: '옮기기', kind: 'primary', run: () => { ok = true; } }],
+    onClose: () => res(ok),
+  });
+});
+async function moveToNewWindow(id) {
+  const rec = docs.find(d => d.id === id);
+  if (!rec || phone()) return;
+  if (jobOf(id)) { toast(`「${rec.name}」${josa(rec.name, '은', '는')} 문자 인식 중이라 새 창으로 옮길 수 없습니다. 인식이 끝난 뒤 다시 시도해 주세요`, 'err'); return; }
+  if (id === activeId) stashActive();
+  const loss = moveLoss(rec), lines = moveLossLines(loss);
+  if (lines.length && !(await confirmMove(rec.name, lines))) return;
+  if (!docs.includes(rec)) return;                       // 확인창이 떠 있는 사이 탭이 닫힌 경우
+  if (id === activeId) stashActive();
+  if (jobOf(id)) { toast(`「${rec.name}」${josa(rec.name, '은', '는')} 문자 인식이 시작되어 옮기지 않았습니다`, 'err'); return; }
+  const b = busy('새 창으로 보내는 중…');
+  try {
+    const dirty = isDirty(rec);
+    let bytes;
+    if (id === activeId) bytes = await D.currentBytes();
+    else bytes = rec.overlays && Object.values(rec.overlays).some(l => l.length) ? await D.flattenAll(rec.bytes, rec.overlays, rec.imgs) : rec.bytes;
+    if (b.cancelled) { toast('취소했습니다. 원래 탭은 그대로입니다'); return; }
+    if (jobOf(id)) { toast('문자 인식이 시작되어 옮기지 않았습니다', 'err'); return; }
+    b.set('새 창이 문서를 받기를 기다리는 중… (최대 약 15초, 취소하면 원래 탭은 그대로 둡니다)');
+    if (!(await WL.sendDoc(rec.name, bytes, dirty, { cancelled: () => b.cancelled }))) return;
+    await closeTab(id, true);
+    toast('새 창으로 옮겼습니다' + (lines.length ? '. ' + lines.join(' ') : ''), 'ok');
+  } catch (e) { toast(e.message || '새 창으로 옮기지 못했습니다', 'err'); }
+  finally { b.close(); }
+}
+async function closeTab(id, force) {
   const i = docs.findIndex(d => d.id === id);
   if (i < 0) return;
   if (id === activeId) stashActive();
   const rec = docs[i];
-  if (isDirty(rec) && !confirm(`「${rec.name}」에 저장하지 않은 변경 사항이 있습니다. 닫을까요?`)) return;
-  if (jobOf(id) && !confirm(`「${rec.name}」은 문자 인식 중입니다. 닫으면 인식 결과를 문서에 넣지 못합니다 (인식한 쪽은 임시저장되어 다시 열면 이어서 할 수 있어요). 닫을까요?`)) return;
+  if (force !== true && isDirty(rec) && !confirm(`「${rec.name}」에 저장하지 않은 변경 사항이 있습니다. 닫을까요?`)) return;
+  if (force !== true && jobOf(id) && !confirm(`「${rec.name}」${josa(rec.name, '은', '는')} 문자 인식 중입니다. 닫으면 인식 결과를 문서에 넣지 못합니다 (인식한 쪽은 임시저장되어 다시 열면 이어서 할 수 있어요). 닫을까요?`)) return;
   docs.splice(i, 1);
   if (id !== activeId) { renderTabs(); return; }
   activeId = null;
@@ -342,7 +402,14 @@ on('doc-loaded', () => { $('#btnUndo').disabled = !S.hist.length; $('#btnRedo').
 on('doc-loaded', () => {
   document.title = S.name + ' - PDF 공작소'; renderTabs();
   V.setTool('select');
-  if (!phone()) { ed.classList.toggle('tools-open', innerWidth >= 1180 && !ed.dataset.seen); ed.dataset.seen = '1'; }
+  // PC: 문서를 처음 열 때 도구 패널을 기본으로 열어 둔다. 사용자가 닫으면 그 선택을 기억한다(다음 실행에도 유지).
+  if (!phone() && !ed.dataset.seen) {
+    let pref = '1'; try { pref = localStorage.getItem('pdfg.toolsOpen') ?? '1'; } catch { /* 저장 불가: 기본값 */ }
+    ed.classList.toggle('tools-open', innerWidth >= 900 && pref !== '0');
+    ed.dataset.seen = '1';
+    let lastTools = ed.classList.contains('tools-open');   // tools-open 이 실제로 바뀐 때만 저장(panel-open 같은 다른 클래스 변화는 무시)
+    new MutationObserver(() => { const now = ed.classList.contains('tools-open'); if (now === lastTools) return; lastTools = now; if (!phone() && !ed.hidden) { try { localStorage.setItem('pdfg.toolsOpen', now ? '1' : '0'); } catch { /* 저장 불가 */ } } }).observe(ed, { attributes: true, attributeFilter: ['class'] });
+  }
 });
 
 // ---------- 단축키 ----------
@@ -384,6 +451,8 @@ addEventListener('beforeunload', e => { if (docs.some(isDirty) || anyActive()) {
 
 // ---------- 앱 설치 · 다운로드 ----------
 const SETUP_URL = 'https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso-Setup.exe';
+const APK_URL = 'https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso.apk';
+const APK_READY = true; // APK 를 릴리스에 올린 뒤 true 로 바꾼다(false 면 설치 창의 APK 버튼이 비활성화되고 준비 중 문구가 보인다)
 const isDesktopApp = /Electron/.test(navigator.userAgent);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone || isDesktopApp;
 let deferredInstall = null;
@@ -392,29 +461,80 @@ const showInstall = () => { const on = !standalone; $('#heroInstall').hidden = !
 showInstall();
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; });
 addEventListener('appinstalled', () => { deferredInstall = null; toast('설치되었습니다. 홈 화면·시작 메뉴에서 실행하세요', 'ok'); $('#heroInstall').hidden = true; $('#btnInstall').hidden = true; });
+// 접속 기기 감지(창을 열 때마다 읽는다)
+function detectInstallEnv() {
+  const ua = navigator.userAgent || '', plat = navigator.platform || '';
+  const desktopApp = !!window.electronAPI || /Electron/.test(ua);
+  const ios = /iPhone|iPad|iPod/.test(ua) || (plat === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const android = /Android/i.test(ua);
+  const kind = desktopApp ? 'pc' : ios ? 'ios' : android ? 'android' : /Win/i.test(plat + ua) ? 'pc' : 'other';
+  const iosOther = /CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|GSA\/|KAKAOTALK|NAVER|DaumApps|Line\/|Instagram|FBAN|FBAV|Whale/i.test(ua) || !/Safari\//.test(ua);
+  const installed = !!navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  return { kind, desktopApp, iosSafari: ios && !iosOther, installed };
+}
 async function installApp() {
+  const env = detectInstallEnv();
   const webInstall = async () => { const d = deferredInstall; if (!d) return; deferredInstall = null; d.prompt(); await d.userChoice; };
   const li = (b, t) => h('li', {}, h('b', {}, b + ' '), t);
+  const card = (id, title, kids) => h('section', { class: 'inst-card', id: 'inst-' + id }, h('h3', {}, title), kids);
+  const webBtn = () => deferredInstall ? h('button', { class: 'btn inst-btn', onclick: () => { webInstall(); } }, '이 브라우저에 웹앱으로 설치') : null;
+  const copyUrl = async () => {
+    try { await navigator.clipboard.writeText(location.href); toast('주소를 복사했습니다. 사파리 주소창에 붙여 넣어 주세요', 'ok'); }
+    catch { toast('주소를 복사하지 못했습니다. 주소창의 주소를 직접 길게 눌러 복사해 주세요', 'err'); }
+  };
+  const iosSvg = '<svg viewBox="0 0 330 130" role="img" aria-label="사파리 아래쪽 공유 버튼, 홈 화면에 추가 줄, 추가 버튼을 보여 주는 그림" xmlns="http://www.w3.org/2000/svg">'
+    + '<g class="sv-frame"><rect x="2" y="2" width="100" height="126" rx="10"/><rect x="108" y="2" width="100" height="126" rx="10"/><rect x="214" y="2" width="114" height="126" rx="10"/></g>'
+    + '<g class="sv-num"><circle cx="14" cy="14" r="9"/><circle cx="120" cy="14" r="9"/><circle cx="226" cy="14" r="9"/></g>'
+    + '<g class="sv-numt"><text x="14" y="18" text-anchor="middle">1</text><text x="120" y="18" text-anchor="middle">2</text><text x="226" y="18" text-anchor="middle">3</text></g>'
+    + '<rect class="sv-bar" x="3" y="96" width="98" height="31" rx="8"/>'
+    + '<rect class="sv-hot" x="38" y="98" width="28" height="28" rx="6"/>'
+    + '<g class="sv-hotl"><rect x="46" y="108" width="12" height="11" rx="1.5"/><path d="M52 103v10M48 107l4-4 4 4"/></g>'
+    + '<text class="sv-t" x="52" y="60" text-anchor="middle">아래 가운데</text><text class="sv-t" x="52" y="76" text-anchor="middle">공유 버튼</text>'
+    + '<g class="sv-row"><rect x="116" y="30" width="84" height="20" rx="4"/><rect x="116" y="56" width="84" height="22" rx="4" class="sv-hot2"/><rect x="116" y="84" width="84" height="20" rx="4"/></g>'
+    + '<text class="sv-t" x="158" y="44" text-anchor="middle">복사</text><text class="sv-t sv-b" x="158" y="71" text-anchor="middle">홈 화면에 추가</text><text class="sv-t" x="158" y="98" text-anchor="middle">북마크 추가</text>'
+    + '<rect class="sv-hot2" x="268" y="22" width="52" height="24" rx="12"/><text class="sv-t sv-b" x="294" y="38" text-anchor="middle">추가</text>'
+    + '<text class="sv-t" x="271" y="74" text-anchor="middle">오른쪽 위</text><text class="sv-t" x="271" y="90" text-anchor="middle">「추가」 누르기</text></svg>';
+  const winCard = () => card('pc', 'Windows PC', [
+    h('p', { class: 'muted small' }, '설치 파일 하나로 설치합니다. 내려받아 더블클릭하면 바탕화면·시작 메뉴에 아이콘이 생기고, PDF 파일을 더블클릭해 바로 열 수도 있습니다. (처음 실행 시 Windows 보호 창이 뜨면 「추가 정보 → 실행」)'),
+    h('div', { class: 'btnrow' }, h('a', { class: 'btn primary inst-btn', href: SETUP_URL, target: '_blank', rel: 'noopener' }, 'Windows 설치 파일 받기 (.exe)'), webBtn()),
+    h('p', { class: 'muted small' }, 'Windows 설치 파일은 Windows 전용입니다. 크롬·엣지에서는 주소창 오른쪽의 설치 아이콘(⊕) → 「설치」로도 설치할 수 있습니다.')]);
+  const andCard = () => card('android', '안드로이드', [
+    h('div', { class: 'btnrow' },
+      APK_READY
+        ? h('a', { class: 'btn primary inst-btn', href: APK_URL, target: '_blank', rel: 'noopener' }, '안드로이드 설치 파일(APK) 받기')
+        : h('button', { class: 'btn primary inst-btn', disabled: true }, '안드로이드 설치 파일(APK) 받기'),
+      webBtn()),
+    APK_READY ? null : h('p', { class: 'inst-warn' }, '준비 중입니다. 지금은 크롬 메뉴 → 앱 설치로 설치하세요.'),
+    h('ol', { class: 'steps' },
+      li('받기:', '위 「안드로이드 설치 파일(APK) 받기」 버튼을 누릅니다.'),
+      li('열기:', '알림에 뜬 내려받기 완료를 누르거나, 「파일」 앱의 「다운로드」에서 PDF-Gongjakso.apk 를 엽니다.'),
+      li('허용 후 설치:', '「이 출처 허용」(또는 「알 수 없는 앱 설치 허용」)을 켜고 돌아와 「설치」를 누릅니다.')),
+    h('p', { class: 'muted small' }, '플레이스토어에 올린 앱이 아니라서 처음에 「출처를 알 수 없는 앱」 같은 경고가 뜰 수 있습니다. 위 허용을 켜면 설치됩니다.'),
+    h('p', { class: 'muted small' }, '설치 파일 없이 크롬만으로도 됩니다. 오른쪽 위 ⋮ 메뉴 → 「앱 설치」 또는 「홈 화면에 추가」.')]);
+  const iosCard = () => card('ios', '아이폰 · 아이패드', env.kind === 'ios' && env.installed ? [h('p', { class: 'inst-ok' }, '이미 설치되어 있습니다. 홈 화면의 PDF 공작소 아이콘으로 열면 됩니다.')] : [
+    h('p', { class: 'muted small' }, '아이폰용 설치 파일(IPA)은 없습니다. 앱스토어 밖에서 내려받아 설치하는 파일은 애플이 막고 있어서, 사파리의 「홈 화면에 추가」가 지원되는 설치 방법입니다. 설치하면 앱처럼 열립니다.'),
+    env.kind !== 'ios' || env.iosSafari ? null : h('div', { class: 'inst-warn' }, h('b', {}, '사파리로 열어 주세요. '), '지금 브라우저(크롬·카카오톡 등)에서는 안내대로 설치되지 않을 수 있습니다. 주소를 복사해 사파리에 붙여 넣어 여세요.',
+      h('div', { class: 'btnrow' }, h('button', { class: 'btn inst-btn', onclick: copyUrl }, '주소 복사'))),
+    h('ol', { class: 'steps' },
+      li('공유 버튼:', '사파리 아래쪽 가운데의 공유 버튼(네모에서 화살표가 나온 모양)을 누릅니다. 아이패드는 주소창 오른쪽 위에 있습니다.'),
+      li('홈 화면에 추가:', '메뉴를 위로 밀어 올려 「홈 화면에 추가」를 누릅니다.'),
+      li('추가:', '오른쪽 위의 「추가」를 누르면 홈 화면에 PDF 공작소 아이콘이 생깁니다.')),
+    h('div', { class: 'inst-fig', html: iosSvg })]);
+  const intro = h('p', { class: 'muted' }, '설치하면 홈 화면·바탕화면에서 앱처럼 바로 열리고, 인터넷이 없어도 쓸 수 있습니다.');
+  const all = { android: andCard, ios: iosCard, pc: winCard };
+  const top = env.kind === 'android' || env.kind === 'ios' ? env.kind : 'pc';
+  const rest = (env.desktopApp ? ['android', 'ios'] : ['android', 'ios', 'pc']).filter(k => k !== top && !(top === 'ios' && k === 'android')); // 아이폰에서는 APK 카드를 아예 만들지 않는다
   modal({
     title: '앱으로 설치 · 다운로드',
-    body: [
-      h('p', { class: 'muted' }, '설치하면 홈 화면·바탕화면에서 앱처럼 바로 열리고, 인터넷이 없어도 쓸 수 있습니다.'),
-      h('ul', { class: 'steps' },
-        li('아이폰/아이패드(사파리):', '아래 공유 버튼 → 「홈 화면에 추가」'),
-        li('안드로이드(크롬):', '오른쪽 위 ⋮ 메뉴 → 「앱 설치」 또는 「홈 화면에 추가」'),
-        li('PC(크롬·엣지):', '주소창 오른쪽의 설치 아이콘(⊕) → 「설치」')),
-      h('hr'),
-      h('p', {}, h('b', {}, 'Windows PC: 설치 파일 하나로 설치'), h('br'), h('span', { class: 'muted small' }, '내려받아 더블클릭하면 설치되고, 바탕화면·시작 메뉴에 아이콘이 생깁니다. PDF 파일을 더블클릭해 바로 열 수도 있습니다. (처음 실행 시 Windows 보호 창이 뜨면 「추가 정보 → 실행」)')),
-      h('div', { class: 'btnrow' },
-        h('a', { class: 'btn primary', href: SETUP_URL, target: '_blank', rel: 'noopener' }, 'Windows 설치 파일 받기 (.exe)'),
-        deferredInstall ? h('button', { class: 'btn', onclick: () => { webInstall(); } }, '이 브라우저에 웹앱으로 설치') : null)],
+    body: h('div', { class: 'inst-wrap' }, intro, all[top](),
+      h('details', { class: 'inst-other' }, h('summary', {}, '다른 기기용 설치 방법'), rest.map(k => all[k]()))),
     actions: [{ label: '닫기' }],
   });
 }
 $('#heroInstall').onclick = installApp; $('#btnInstall').onclick = installApp;
 
 // ---------- 홈 · 메뉴 막대 ----------
-const tabs = { list: () => docs.map(d => ({ id: d.id, name: d.name, active: d.id === activeId })), switchTo };
+const tabs = { list: () => docs.map(d => ({ id: d.id, name: d.name, active: d.id === activeId })), switchTo, moveToNewWindow };
 // ---------- 기본 PDF 앱으로 설정 ----------
 function defaultAppDialog() {
   const api = window.electronAPI;
@@ -437,9 +557,16 @@ home = initHome({
   onSideAct: act => ({ open: openPicker, photo: () => photoPdfDialog(), merge: () => mergeDialog(), tools: () => showHome(true), install: installApp, help: menu.usage, about: menu.about })[act]?.(),
 });
 
+// 다른 창에서 옮겨 온 문서: 저장 안 한 편집이 들어 있었으면 이 창에서도 「저장 안 함」 표시
+async function openMoved(name, bytes, dirty) {
+  const ok = await S.openBytes(bytes, name);
+  if (ok && dirty) { S.dirty = true; emit('history'); }
+  return ok;
+}
+WL.initWinLink(openMoved);
 // ---------- 데스크톱 앱(설치 버전): PDF 더블클릭으로 열기 ----------
 if (window.electronAPI) {
-  const openExternal = async f => { if (f) await S.openBytes(new Uint8Array(f.data), f.name); };
+  const openExternal = async f => { if (f) await openMoved(f.name, new Uint8Array(f.data), f.dirty); };
   window.electronAPI.onOpenFile(openExternal);
   window.electronAPI.onDownloadDone?.(savedDialog);
   window.electronAPI.getInitialFile().then(openExternal);

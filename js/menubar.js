@@ -79,116 +79,119 @@ export function initMenu(ctx) {
   const cur = () => S.curPage - 1;
   const toolsSub = () => PANEL.map(g => {
     const kids = g.kids ? g.kids.map(byId).filter(Boolean) : [byId(g.id)].filter(Boolean);
-    return { t: g.label || byId(g.id).label, d: kids.every(k => k.doc) ? 1 : 0, sub: () => [
-      ...(g.kids ? kids.map(k => ({ t: k.label, d: k.doc ? 1 : 0, f: () => k.run() })) : [{ t: '열기(O)', d: kids[0].doc ? 1 : 0, f: () => kids[0].run() }, { t: '추가 정보(L)', f: () => toolInfo(kids[0]) }]),
+    return { t: g.label || byId(g.id).label, i: g.icon || byId(g.id)?.icon, d: kids.every(k => k.doc) ? 1 : 0, sub: () => [
+      ...(g.kids ? kids.map(k => ({ t: k.label, i: k.icon, d: k.doc ? 1 : 0, f: () => k.run() })) : [{ t: '열기(O)', i: 'open', d: kids[0].doc ? 1 : 0, f: () => kids[0].run() }, { t: '추가 정보(L)', i: 'info', f: () => toolInfo(kids[0]) }]),
     ] };
   });
-  const layoutItem = (m, t, s) => ({ t, s, d: 1, check: () => V.layoutState().mode === m, f: () => V.setLayout(m) });
+  const LAYOUT_ICON = { single: 'page1', scroll: 'scroll', two: 'page2', four: 'page4', twoscroll: 'twoscroll', fourscroll: 'fourscroll', book: 'read' };
+  const layoutItem = (m, t, s) => ({ t, s, i: LAYOUT_ICON[m], d: 1, check: () => V.layoutState().mode === m, f: () => V.setLayout(m) });
   const zoomTo = z => doc(() => V.setZoom(z));
 
   const MENUS = [
     { t: '파일', k: 'F', items: () => [
-      { t: '열기…', s: 'Ctrl+O', f: ctx.openPicker },
-      { t: '최근 파일', sub: () => (ctx.recent.length ? ctx.recent.slice(0, 10).map((r, i) => ({ t: `${i + 1}  ${r.name}`, f: () => ctx.openRecent(r) })) : [{ t: '(최근 파일 없음)', d: true, f: () => {} }]) },
-      { t: '만들기', sub: () => [
-        { t: '사진에서 PDF 만들기…', f: () => imagesDialog() }, { t: '빈 문서…', f: T2.createBlankDialog }, { t: '글에서 PDF 만들기…', f: T2.createTextDialog },
-        { t: '클립보드 이미지에서…', f: T2.pasteImageDialog }, '-', { t: '파일 결합…', f: () => mergeDialog() }] },
+      { t: '열기…', i: 'open', s: 'Ctrl+O', f: ctx.openPicker },
+      { t: '최근 파일', i: 'clock', sub: () => (ctx.recent.length ? ctx.recent.slice(0, 10).map((r, i) => ({ t: `${i + 1}  ${r.name}`, i: 'file', f: () => ctx.openRecent(r) })) : [{ t: '(최근 파일 없음)', d: true, f: () => {} }]) },
+      { t: '만들기', i: 'newdoc', sub: () => [
+        { t: '사진에서 PDF 만들기…', i: 'camera', f: () => imagesDialog() }, { t: '빈 문서…', i: 'newdoc', f: T2.createBlankDialog }, { t: '글에서 PDF 만들기…', i: 'text', f: T2.createTextDialog },
+        { t: '클립보드 이미지에서…', i: 'paste', f: T2.pasteImageDialog }, '-', { t: '파일 결합…', i: 'merge', f: () => mergeDialog() }] },
       '-',
-      { t: '닫기', s: 'Ctrl+W', d: 1, f: doc(ctx.closeDoc) },
-      { t: '저장', s: 'Ctrl+S', d: 1, f: doc(ctx.save) },
-      { t: '다른 이름으로 저장…', s: 'Shift+Ctrl+S', d: 1, f: doc(ctx.save) },
-      { t: '내보내기 (다른 형식으로 변환)', d: 1, sub: () => [
+      { t: '닫기', i: 'closedoc', s: 'Ctrl+W', d: 1, f: doc(ctx.closeDoc) },
+      { t: '저장', i: 'save', s: 'Ctrl+S', d: 1, f: doc(ctx.save) },
+      { t: '다른 이름으로 저장…', i: 'saveas', s: 'Shift+Ctrl+S', d: 1, f: doc(ctx.save) },
+      { t: '내보내기 (다른 형식으로 변환)', i: 'share', d: 1, sub: () => [
         ['docx', 'Word (DOCX)'], ['xlsx', '엑셀 (XLSX)'], ['pptx', 'PowerPoint (PPTX)'], ['png', '이미지 (PNG·JPG)'], ['txt', '텍스트 (TXT)'], ['html', '웹 페이지 (HTML)'], ['csv', '표만 (CSV)'],
-      ].map(([k, t]) => ({ t, f: () => convertDialog(k) })).concat(['-', { t: 'AI용 마크다운 (.md · 여러 파일 가능)…', f: T2.aiMarkdownDialog }, { t: 'PDF 안의 이미지 꺼내기…', f: T2.extractImagesDialog }]) },
-      { t: '공유…', d: 1, f: doc(() => $('#btnShare').click()) },
+      ].map(([k, t]) => ({ t, f: () => convertDialog(k) })).concat(['-', { t: 'AI용 마크다운 (.md · 여러 파일 가능)…', f: T2.aiMarkdownDialog }, { t: 'PDF 안의 이미지 꺼내기…', i: 'image', f: T2.extractImagesDialog }]) },
+      { t: '공유…', i: 'send', d: 1, f: doc(() => $('#btnShare').click()) },
       '-',
-      { t: '문서 속성…', s: 'Ctrl+D', d: 1, f: doc(T2.propsDialog) },
-      { t: '비밀번호 보호…', d: 1, f: doc(securityDialog) },
-      { t: 'PDF 압축…', d: 1, f: doc(compressDialog) },
-      { t: '인쇄…', s: 'Ctrl+P', d: 1, f: doc(T2.printDoc) },
+      ...(V.isPhone() || !ctx.tabs?.moveToNewWindow ? [] : [{ t: '새 창에서 열기', i: 'newwin', d: 1, f: doc(() => ctx.tabs.moveToNewWindow(ctx.tabs.list().find(x => x.active)?.id)) }]),
+      { t: '문서 속성…', i: 'props', s: 'Ctrl+D', d: 1, f: doc(T2.propsDialog) },
+      { t: '비밀번호 보호…', i: 'lock', d: 1, f: doc(securityDialog) },
+      { t: 'PDF 압축…', i: 'compress', d: 1, f: doc(compressDialog) },
+      { t: '인쇄…', i: 'print', s: 'Ctrl+P', d: 1, f: doc(T2.printDoc) },
     ] },
     { t: '편집', k: 'E', items: () => [
-      { t: '실행 취소', s: 'Ctrl+Z', d: !S.hist.length, f: () => D.undo() },
-      { t: '다시 실행', s: 'Ctrl+Y', d: !S.fut.length, f: () => D.redo() },
+      { t: '실행 취소', i: 'undo', s: 'Ctrl+Z', d: !S.hist.length, f: () => D.undo() },
+      { t: '다시 실행', i: 'redo', s: 'Ctrl+Y', d: !S.fut.length, f: () => D.redo() },
       '-',
-      { t: '복사', s: 'Ctrl+C', d: 1, f: doc(() => document.execCommand('copy')) },
-      { t: '선택한 개체 삭제', s: 'Delete', d: 1, f: doc(() => V.removeSelected()) },
+      { t: '복사', i: 'copy', s: 'Ctrl+C', d: 1, f: doc(() => document.execCommand('copy')) },
+      { t: '선택한 개체 삭제', i: 'trash', s: 'Delete', d: 1, f: doc(() => V.removeSelected()) },
       '-',
-      { t: '찾기…', s: 'Ctrl+F', d: 1, f: doc(focusSearch) },
+      { t: '찾기…', i: 'search', s: 'Ctrl+F', d: 1, f: doc(focusSearch) },
       '-',
-      { t: 'PDF 편집 (본문 글자 수정)', d: 1, f: mode('edittext') },
-      { t: '텍스트 추가', d: 1, f: mode('text') },
-      { t: '이미지 추가…', d: 1, f: doc(insertImage) },
-      { t: '지우개 (가리기)', d: 1, f: mode('whiteout') },
+      { t: 'PDF 편집 (본문 글자 수정)', i: 'pen', d: 1, f: mode('edittext') },
+      { t: '텍스트 추가', i: 'text', d: 1, f: mode('text') },
+      { t: '이미지 추가…', i: 'image', d: 1, f: doc(insertImage) },
+      { t: '지우개 (가리기)', i: 'eraser', d: 1, f: mode('whiteout') },
       '-',
-      { t: '페이지', d: 1, sub: () => [
-        { t: '정리…', f: () => openOrganizer() }, { t: '빈 페이지 찾아 삭제…', f: T2.blankPagesDialog }, { t: '중복 페이지 찾아 삭제…', f: T2.duplicatePagesDialog }, { t: '뒤집힌 페이지 자동 바로잡기…', f: T2.orientDialog }, { t: '회전…', f: T2.rotateDialog }, { t: '삭제…', f: T2.deleteDialog }, { t: '삽입…', f: insertDialog },
-        { t: '추출…', f: extractDialog }, { t: '나누기…', f: T2.splitDialog }, { t: '자르기…', f: T2.cropDialog }, { t: '머리글·바닥글·쪽 번호…', f: T2.headerFooterDialog }] },
+      { t: '페이지', i: 'file', d: 1, sub: () => [
+        { t: '정리…', i: 'grid', f: () => openOrganizer() }, { t: '빈 페이지 찾아 삭제…', i: 'blankpage', f: T2.blankPagesDialog }, { t: '중복 페이지 찾아 삭제…', i: 'copy', f: T2.duplicatePagesDialog }, { t: '뒤집힌 페이지 자동 바로잡기…', i: 'rotl', f: T2.orientDialog }, { t: '회전…', i: 'rotr', f: T2.rotateDialog }, { t: '삭제…', i: 'pagedel', f: T2.deleteDialog }, { t: '삽입…', i: 'newdoc', f: insertDialog },
+        { t: '추출…', i: 'extract', f: extractDialog }, { t: '나누기…', i: 'split', f: T2.splitDialog }, { t: '자르기…', i: 'crop', f: T2.cropDialog }, { t: '머리글·바닥글·쪽 번호…', i: 'header', f: T2.headerFooterDialog }] },
       '-',
-      { t: '문자 인식(OCR)…', d: 1, f: doc(ocrDialog) },
-      { t: '배경 정리…', d: 1, f: doc(cleanDialog) },
-      { t: '워터마크…', d: 1, f: doc(watermarkDialog) },
+      { t: '문자 인식(OCR)…', i: 'ocr', d: 1, f: doc(ocrDialog) },
+      { t: '배경 정리…', i: 'clean', d: 1, f: doc(cleanDialog) },
+      { t: '워터마크…', i: 'drop', d: 1, f: doc(watermarkDialog) },
     ] },
     { t: '보기', k: 'V', items: () => [
-      { t: '보기 회전', d: 1, sub: () => [{ t: '시계 방향', s: 'Shift+Ctrl++', f: () => rotateAll(90) }, { t: '반시계 방향', s: 'Shift+Ctrl+-', f: () => rotateAll(-90) }] },
-      { t: '페이지 탐색', d: 1, sub: () => [
-        { t: '첫 페이지', s: 'Home', f: () => V.scrollToPage(1) }, { t: '이전 페이지', s: 'PageUp', f: () => V.stepPage(-1) }, { t: '다음 페이지', s: 'PageDown', f: () => V.stepPage(1) },
-        { t: '마지막 페이지', s: 'End', f: () => V.scrollToPage(S.n) }, '-', { t: '페이지 이동…', s: 'Shift+Ctrl+N', f: goPage }] },
-      { t: '페이지 표시', d: 1, sub: () => [
+      { t: '보기 회전', i: 'rotr', d: 1, sub: () => [{ t: '시계 방향', i: 'rotr', s: 'Shift+Ctrl++', f: () => rotateAll(90) }, { t: '반시계 방향', i: 'rotl', s: 'Shift+Ctrl+-', f: () => rotateAll(-90) }] },
+      { t: '페이지 탐색', i: 'list', d: 1, sub: () => [
+        { t: '첫 페이지', i: 'first', s: 'Home', f: () => V.scrollToPage(1) }, { t: '이전 페이지', i: 'up', s: 'PageUp', f: () => V.stepPage(-1) }, { t: '다음 페이지', i: 'down', s: 'PageDown', f: () => V.stepPage(1) },
+        { t: '마지막 페이지', i: 'last', s: 'End', f: () => V.scrollToPage(S.n) }, '-', { t: '페이지 이동…', i: 'right', s: 'Shift+Ctrl+N', f: goPage }] },
+      { t: '페이지 표시', i: 'layout', d: 1, sub: () => [
         layoutItem('single', '한 페이지 보기'), layoutItem('scroll', '스크롤 사용'), layoutItem('two', '두 페이지 보기'), layoutItem('twoscroll', '두 페이지 스크롤'),
-        layoutItem('four', '네 페이지 보기 (2×2)'), layoutItem('fourscroll', '네 페이지 스크롤 (4열)'), '-',
+        layoutItem('four', '네 페이지 보기 (2×2)'), layoutItem('fourscroll', '네 페이지 스크롤 (4열)'), layoutItem('book', '책 보기 (한 장씩 넘김)'), '-',
         { t: '페이지 사이에 간격 표시', d: 1, check: () => V.layoutState().gap, f: () => V.setLayoutOpt('gap', !V.layoutState().gap) },
-        { t: '두 페이지 보기에 표지 페이지 표시', d: 1, check: () => V.layoutState().cover, f: () => V.setLayoutOpt('cover', !V.layoutState().cover) },
-        '-', { t: '자동 스크롤', s: 'Shift+Ctrl+H', d: 1, f: () => V.toggleAutoScroll() }] },
-      { t: '확대/축소', d: 1, sub: () => [
-        { t: '확대', s: 'Ctrl++', f: () => V.zoomBy(1.2) }, { t: '축소', s: 'Ctrl+-', f: () => V.zoomBy(1 / 1.2) }, { t: '실제 크기 (100%)', s: 'Ctrl+1', f: () => V.setZoom(1) },
-        { t: '페이지 맞춤', s: 'Ctrl+0', f: () => V.fit('page') }, { t: '너비 맞춤', s: 'Ctrl+2', f: () => V.fit('width') }, '-',
+        { t: '표지 페이지 따로 표시 (두 페이지·책 보기)', d: 1, check: () => V.layoutState().cover, f: () => V.setLayoutOpt('cover', !V.layoutState().cover) },
+        { t: '오른쪽 철 (책 보기, 오른쪽에서 왼쪽으로 읽기)', d: 1, check: () => V.layoutState().rtl, f: () => V.setLayoutOpt('rtl', !V.layoutState().rtl) },
+        '-', { t: '자동 스크롤', i: 'autoscroll', s: 'Shift+Ctrl+H', d: 1, f: () => V.toggleAutoScroll() }] },
+      { t: '확대/축소', i: 'zoomin', d: 1, sub: () => [
+        { t: '확대', i: 'zoomin', s: 'Ctrl++', f: () => V.zoomBy(1.2) }, { t: '축소', i: 'zoomout', s: 'Ctrl+-', f: () => V.zoomBy(1 / 1.2) }, { t: '실제 크기 (100%)', i: 'page1', s: 'Ctrl+1', f: () => V.setZoom(1) },
+        { t: '페이지 맞춤', i: 'fitpage', s: 'Ctrl+0', f: () => V.fit('page') }, { t: '너비 맞춤', i: 'fitwidth', s: 'Ctrl+2', f: () => V.fit('width') }, '-',
         ...[0.5, 0.75, 1.25, 1.5, 2, 3].map(z => ({ t: Math.round(z * 100) + '%', f: () => V.setZoom(z) }))] },
-      { t: '도구', sub: toolsSub },
+      { t: '도구', i: 'tools', sub: toolsSub },
       '-',
-      { t: '표시/숨기기', sub: () => [
-        { t: '페이지 패널', d: 1, f: doc(() => togglePanel()) }, { t: '목차(북마크) 패널', d: 1, f: doc(() => showPanel('outline')) }, { t: '검색 패널', s: 'Ctrl+F', d: 1, f: doc(focusSearch) },
-        { t: '도구 패널', d: 1, f: doc(() => $('#editor').classList.toggle('tools-open')) }, '-',
+      { t: '표시/숨기기', i: 'eye', sub: () => [
+        { t: '페이지 패널', i: 'grid', d: 1, f: doc(() => togglePanel()) }, { t: '목차(북마크) 패널', i: 'bookmark', d: 1, f: doc(() => showPanel('outline')) }, { t: '검색 패널', i: 'search', s: 'Ctrl+F', d: 1, f: doc(focusSearch) },
+        { t: '도구 패널', i: 'tools', d: 1, f: doc(() => $('#editor').classList.toggle('tools-open')) }, '-',
         { t: '메뉴 막대', s: 'F9', check: () => !document.body.classList.contains('nomenubar'), f: () => document.body.classList.toggle('nomenubar') }] },
-      { t: '표시 테마', sub: () => [
-        { t: '밝게', check: () => getTheme() === 'light', f: () => setTheme('light') }, { t: '어둡게', check: () => getTheme() === 'dark', f: () => setTheme('dark') }, { t: '시스템 설정 따르기', check: () => getTheme() === 'auto', f: () => setTheme('auto') }] },
+      { t: '표시 테마', i: 'sun', sub: () => [
+        { t: '밝게', i: 'sun', check: () => getTheme() === 'light', f: () => setTheme('light') }, { t: '어둡게', i: 'moon', check: () => getTheme() === 'dark', f: () => setTheme('dark') }, { t: '시스템 설정 따르기', i: 'monitor', check: () => getTheme() === 'auto', f: () => setTheme('auto') }] },
       '-',
-      { t: '읽기 모드', s: 'Ctrl+H', d: 1, check: () => document.body.classList.contains('reading'), f: doc(() => document.body.classList.toggle('reading')) },
-      { t: '전체 화면 모드', s: 'Ctrl+L', f: () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); } },
+      { t: '읽기 모드', i: 'read', s: 'Ctrl+H', d: 1, check: () => document.body.classList.contains('reading'), f: doc(() => document.body.classList.toggle('reading')) },
+      { t: '전체 화면 모드', i: 'full', s: 'Ctrl+L', f: () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); } },
       '-',
-      { t: '선택 도구', d: 1, f: mode('select') },
-      { t: '손 도구 (끌어서 이동)', d: 1, f: mode('hand') },
+      { t: '선택 도구', i: 'cursor', d: 1, f: mode('select') },
+      { t: '손 도구 (끌어서 이동)', i: 'hand', d: 1, f: mode('hand') },
       '-',
-      { t: '소리내어 읽기', d: 1, sub: () => [{ t: '이 페이지부터 읽기', f: () => T2.readAloud() }, { t: '읽기 멈춤', f: () => T2.stopReading() }] },
+      { t: '소리내어 읽기', i: 'speak', d: 1, sub: () => [{ t: '이 페이지부터 읽기', i: 'speak', f: () => T2.readAloud() }, { t: '읽기 멈춤', i: 'stop', f: () => T2.stopReading() }] },
     ] },
     { t: '서명', k: 'S', items: () => [
-      { t: '채우기 및 서명', d: 1, sub: () => [{ t: '서명 넣기…', f: signDialog }, { t: '텍스트 넣기', f: () => V.setTool('text') }, { t: '스탬프 · 날짜…', f: stampDialog }, { t: '양식 채우기…', f: T2.fillFormDialog }] },
-      { t: '서명 넣기 (그리기 · 이름 입력 · 사진)…', d: 1, f: doc(signDialog) },
-      { t: '날짜 · 확인 스탬프…', d: 1, f: doc(stampDialog) },
+      { t: '채우기 및 서명', i: 'sign', d: 1, sub: () => [{ t: '서명 넣기…', i: 'sign', f: signDialog }, { t: '텍스트 넣기', i: 'text', f: () => V.setTool('text') }, { t: '스탬프 · 날짜…', i: 'stamp', f: stampDialog }, { t: '양식 채우기…', i: 'form', f: T2.fillFormDialog }] },
+      { t: '서명 넣기 (그리기 · 이름 입력 · 사진)…', i: 'sign', d: 1, f: doc(signDialog) },
+      { t: '날짜 · 확인 스탬프…', i: 'stamp', d: 1, f: doc(stampDialog) },
       '-',
-      { t: '서명란 만들기…', d: 1, f: doc(() => { S.style.fieldKind = 'sign'; V.setTool('field'); }) },
-      { t: '양식 만들기…', d: 1, f: doc(T2.formsDialog) },
+      { t: '서명란 만들기…', i: 'signfield', d: 1, f: doc(() => { S.style.fieldKind = 'sign'; V.setTool('field'); }) },
+      { t: '양식 만들기…', i: 'form', d: 1, f: doc(T2.formsDialog) },
       '-',
-      { t: '전자 서명 요청…', d: 1, f: doc(T2.signRequestDialog) },
-      { t: '주석 요청하기…', d: 1, f: doc(T2.reviewRequestDialog) },
+      { t: '전자 서명 요청…', i: 'send', d: 1, f: doc(T2.signRequestDialog) },
+      { t: '주석 요청하기…', i: 'note', d: 1, f: doc(T2.reviewRequestDialog) },
     ] },
     { t: '창', k: 'W', items: () => [
-      { t: '새 창', f: () => window.open(location.href, '_blank') },
+      { t: '새 창', i: 'newwin', f: () => window.open(location.href, '_blank') },
       '-',
-      { t: '홈', f: () => ctx.showHome() },
-      ...(ctx.tabs.list().length ? ctx.tabs.list().map(d => ({ t: d.name, check: () => d.active, f: () => ctx.tabs.switchTo(d.id) })) : [{ t: '열린 문서 없음', d: true, f: () => {} }]),
+      { t: '홈', i: 'home', f: () => ctx.showHome() },
+      ...(ctx.tabs.list().length ? ctx.tabs.list().map(d => ({ t: d.name, i: 'file', check: () => d.active, f: () => ctx.tabs.switchTo(d.id) })) : [{ t: '열린 문서 없음', d: true, f: () => {} }]),
       ctx.tabs.list().length ? '-' : null,
-      { t: '현재 탭 닫기', s: 'Ctrl+W', d: 1, f: doc(ctx.closeDoc) },
+      { t: '현재 탭 닫기', i: 'closedoc', s: 'Ctrl+W', d: 1, f: doc(ctx.closeDoc) },
     ] },
     { t: '도움말', k: 'H', items: () => [
-      { t: '사용 방법', f: usageDialog },
-      { t: '단축키', f: keysDialog },
+      { t: '사용 방법', i: 'help', f: usageDialog },
+      { t: '단축키', i: 'keyboard', f: keysDialog },
       '-',
-      { t: '기본 PDF 앱으로 설정…', f: ctx.defaultApp },
-      { t: '앱 설치 · 다운로드…', f: ctx.install },
-      { t: '업데이트 확인', f: () => checkUpdate({ manual: true }) },
+      { t: '기본 PDF 앱으로 설정…', i: 'star', f: ctx.defaultApp },
+      { t: '앱 설치 · 다운로드…', i: 'install', f: ctx.install },
+      { t: '업데이트 확인', i: 'update', f: () => checkUpdate({ manual: true }) },
       '-',
-      { t: `${APP.name} 정보…`, f: aboutDialog },
+      { t: `${APP.name} 정보…`, i: 'info', f: aboutDialog },
     ] },
   ];
 
@@ -201,7 +204,7 @@ export function initMenu(ctx) {
       const btn = h('button', {
         role: 'menuitem', class: 'mi' + (it.sub ? ' has-sub' : ''), disabled: disabled(it),
         'aria-haspopup': it.sub ? 'true' : null,
-      }, h('span', { class: 'mc' }, it.check ? (it.check() ? '✓' : '') : ''), h('span', { class: 'mt' }, it.t), it.sub ? h('span', { class: 'ms' }, '▸') : (it.s ? h('span', { class: 'ms' }, it.s) : null));
+      }, h('span', { class: 'mc' }, it.check ? (it.check() ? '✓' : '') : ''), h('span', { class: 'mic', 'aria-hidden': 'true', html: it.i ? icon(it.i) : '' }), h('span', { class: 'mt' }, it.t), it.sub ? h('span', { class: 'ms' }, '▸') : (it.s ? h('span', { class: 'ms' }, it.s) : null));
       if (!it.sub) { btn.onclick = () => { closeMenu(); it.f(); }; return btn; }
       const wrap = h('div', { class: 'mwrap' }, btn);
       let sub = null;

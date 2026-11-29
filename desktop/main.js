@@ -37,35 +37,56 @@ async function registerAssociations(force) {
   try { fs.writeFileSync(marker, JSON.stringify({ exe, v: app.getVersion() })); } catch { /* 기록 실패는 무시 */ }
 }
 process.on('uncaughtException', err => console.error('uncaught', err));
-let win = null;
+const wins = new Set();                       // 열려 있는 모든 PDF 공작소 창
+let lastWin = null;                           // 마지막으로 활성이었던 창 (외부 파일 열기·second-instance 대상)
+const pending = new Map();                    // webContents.id → 그 창이 시작할 때 가져갈 문서 {name, data, dirty}
+const MAX_WINDOWS = 8;
+const liveWin = () => (lastWin && !lastWin.isDestroyed() ? lastWin : [...wins].find(w => !w.isDestroyed()) || null);
 let initial = (() => { const p = pdfArg(process.argv); return p ? readPdf(p) : null; })();
 
-function createWindow() {
-  win = new BrowserWindow({
-    width: 1360, height: 880, minWidth: 900, minHeight: 600, backgroundColor: '#f5f6f8', title: 'PDF 공작소',
-    icon: path.join(root, 'icons', 'icon-512.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
-  });
-  win.setMenuBarVisibility(false);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('app://')) return { action: 'allow' };
-    if (/^https?:/.test(url)) shell.openExternal(url);
+const WEB_PREFS = () => ({ preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true });
+// 앱이 만든 모든 창(createWindow 와 window.open 으로 열린 앱 내부 창)에 같은 처리를 붙인다: 창 목록 등록·닫기 확인·활성 추적·하위 창 처리
+function hookWindow(w) {
+  wins.add(w); lastWin = w;
+  const wcId = w.webContents.id;
+  w.setMenuBarVisibility(false);
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('app://pdf/')) return { action: 'allow', overrideBrowserWindowOptions: { width: 1360, height: 880, minWidth: 900, minHeight: 600, icon: path.join(root, 'icons', 'icon-512.png'), backgroundColor: '#f5f6f8', title: 'PDF 공작소', webPreferences: WEB_PREFS() } };
+    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);   // 웹 주소와 메일 주소만 바깥 프로그램으로. javascript:, file: 등 나머지는 거부
     return { action: 'deny' };
   });
-  win.webContents.on('will-prevent-unload', e => {
-    const r = dialog.showMessageBoxSync(win, {
+  w.webContents.on('did-create-window', child => hookWindow(child));   // 메뉴 「창 > 새 창」 처럼 window.open 으로 연 창도 목록에 넣는다
+  w.webContents.on('will-prevent-unload', e => {
+    const r = dialog.showMessageBoxSync(w, {
       type: 'question', buttons: ['저장하지 않고 닫기', '취소'], defaultId: 1, cancelId: 1, title: 'PDF 공작소',
       message: '저장하지 않은 변경 사항이나 진행 중인 작업이 있습니다.', detail: '지금 닫으면 저장하지 않은 편집 내용이 사라지고, 진행 중인 작업은 멈춥니다 (문자 인식 결과는 임시저장됩니다). 닫을까요?',
     });
     if (r === 0) e.preventDefault();          // 닫기 허용
   });
-  win.loadURL('app://pdf/index.html');
-  win.on('closed', () => { win = null; });
+  w.on('focus', () => { lastWin = w; });
+  w.on('closed', () => { wins.delete(w); pending.delete(wcId); if (lastWin === w) lastWin = null; });
+  return wcId;
+}
+function createWindow(file, from) {
+  const opt = {
+    width: 1360, height: 880, minWidth: 900, minHeight: 600, backgroundColor: '#f5f6f8', title: 'PDF 공작소',
+    icon: path.join(root, 'icons', 'icon-512.png'),
+    webPreferences: WEB_PREFS(),
+  };
+  if (from && !from.isDestroyed()) {            // 새 창은 보낸 창과 같은 크기로 조금 비껴서
+    const b = from.getBounds(); Object.assign(opt, { x: b.x + 40, y: b.y + 40, width: b.width, height: b.height });
+  }
+  const w = new BrowserWindow(opt);
+  const wcId = hookWindow(w);
+  if (file) pending.set(wcId, file);
+  w.loadURL('app://pdf/index.html');
+  return w;
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_e, argv) => {
+    const win = liveWin();
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.focus();
@@ -174,14 +195,16 @@ else {
   const isSaved = p => typeof p === 'string' && p && saved.includes(norm(p));
   const OPENABLE = /\.(pdf|png|jpe?g|docx|pptx|xlsx|txt|html?|md|csv|zip)$/i;   // 이 앱이 만드는 형식만 열기 허용(허용 목록)
   const RISKY = { test: p => !OPENABLE.test(String(p)) };
-  const trackDownloads = () => session.defaultSession.on('will-download', (_e, item) => {
+  const trackDownloads = () => session.defaultSession.on('will-download', (_e, item, wc) => {
+    const origin = (wc && BrowserWindow.fromWebContents(wc)) || null;      // 저장을 시작한 창에 완료 알림을 보낸다
     item.once('done', (_ev, state) => {
       if (state !== 'completed') return;
       const p = item.getSavePath();
       if (!p) return;
       let size = 0; try { size = fs.statSync(p).size; } catch { /* 없으면 0 */ }
       saved.push(norm(p)); if (saved.length > 20) saved.shift();
-      if (win && !win.isDestroyed()) win.webContents.send('download-done', { path: p, name: path.basename(p), size });
+      const target = origin && !origin.isDestroyed() ? origin : liveWin();
+      if (target) target.webContents.send('download-done', { path: p, name: path.basename(p), size });
     });
   });
   ipcMain.handle('open-path', async (_e, p) => {
@@ -193,12 +216,109 @@ else {
     shell.showItemInFolder(p); return true;
   });
   ipcMain.handle('open-default-apps', async () => { await registerAssociations(true); return shell.openExternal('ms-settings:defaultapps'); });
-  ipcMain.handle('initial-file', () => { const f = initial; initial = null; return f; });
+  ipcMain.handle('initial-file', e => {
+    if (pending.has(e.sender.id)) { const f = pending.get(e.sender.id); pending.delete(e.sender.id); return f; }
+    if (initial && wins.size <= 1) { const f = initial; initial = null; return f; }   // 명령줄로 받은 파일은 첫 창만
+    return null;
+  });
+  // 탭을 새 창으로: 문서 바이트를 받아 BrowserWindow 를 하나 더 만들고, 새 창이 시작하며 initial-file 로 가져간다
+  const MAX_PRINT_BYTES = 500 * 1024 * 1024;                    // 인쇄·새 창으로 보낼 PDF 크기 상한
+  const NEW_WIN_MS = 15000;                                     // 새 창이 시작하며 문서를 가져가기를 기다리는 최대 시간
+  const newWins = new Map();                                    // 보내기 토큰 → { w, wcId } (취소 처리용)
+  ipcMain.handle('open-in-new-window', async (e, a) => {
+    const from = BrowserWindow.fromWebContents(e.sender);
+    if (!from || !wins.has(from) || !String(e.senderFrame?.url || '').startsWith('app://pdf/')) throw new Error('허용되지 않은 요청');
+    const data = a && a.bytes;
+    if (!(data instanceof Uint8Array) || !data.length) throw new Error('문서 데이터가 비어 있습니다');
+    if (data.length > MAX_PRINT_BYTES) throw new Error('문서가 너무 커서 새 창으로 보낼 수 없습니다');
+    if (Buffer.from(data.buffer, data.byteOffset, Math.min(data.length, 1024)).indexOf('%PDF-') < 0) throw new Error('PDF 파일이 아닙니다');
+    if (wins.size >= MAX_WINDOWS) throw new Error('창은 최대 ' + MAX_WINDOWS + '개까지 열 수 있습니다');
+    const name = path.basename(String(a.name || '문서.pdf')).slice(0, 200) || '문서.pdf';
+    const token = String(a.token || '').slice(0, 40);
+    const w = createWindow({ name, data, dirty: !!a.dirty }, from);
+    const wcId = w.webContents.id;
+    if (token) newWins.set(token, { w, wcId, owner: from });
+    // 새 창이 문서를 가져갈 때까지(pending 에서 사라질 때까지) 기다린다. 시간이 지나도 안 가져가면 그 창을 닫고 실패로 알린다 (원래 탭 유지)
+    const t0 = Date.now();
+    try {
+      for (;;) {
+        if (w.isDestroyed()) throw new Error('새 창이 닫혔습니다');
+        if (!pending.has(wcId)) break;
+        if (Date.now() - t0 > NEW_WIN_MS) { try { w.destroy(); } catch { /* 무시 */ } throw new Error('새 창이 ' + NEW_WIN_MS / 1000 + '초 안에 문서를 받지 못했습니다'); }
+        await new Promise(r => setTimeout(r, 100));
+      }
+    } finally { if (token) newWins.delete(token); }
+    return { ok: true, windows: wins.size };
+  });
+  // 처리 중 창에서 「취소」를 눌렀을 때: 아직 문서를 가져가지 않은 새 창은 닫는다
+  ipcMain.handle('cancel-new-window', (e, token) => {
+    const from = BrowserWindow.fromWebContents(e.sender);
+    const n = newWins.get(String(token || ''));
+    if (!from || !wins.has(from) || !n || n.owner !== from) return false;
+    newWins.delete(String(token));
+    if (!n.w.isDestroyed()) n.w.destroy();                      // 대기 중인 open-in-new-window 는 「새 창이 닫혔습니다」로 끝난다
+    return true;
+  });
+  // 인쇄: 숨은 창에 PDF 를 메모리에서 바로 띄워(임시 파일 없음, app://printjob/<토큰>.pdf 로 내보냄) 시스템 인쇄 창을 연다.
+  // 결과는 {status:'printed'|'cancelled'|'failed', reason} 로 돌려주고, 끝나면 숨은 창을 파괴한다. 동시에 한 건만.
+  const PRINT_LOAD_MS = 60000;                                  // 숨은 창이 PDF 를 불러오기를 기다리는 최대 시간
+  const printJobs = new Map();                                  // 토큰 → PDF 바이트(Buffer)
+  let printBusy = false;
+  ipcMain.handle('print-pdf', async (e, bytes) => {
+    const from = BrowserWindow.fromWebContents(e.sender);
+    if (!from || !wins.has(from) || !String(e.senderFrame?.url || '').startsWith('app://pdf/')) throw new Error('허용되지 않은 요청');
+    if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error('문서 데이터가 비어 있습니다');
+    if (bytes.length > MAX_PRINT_BYTES) throw new Error('문서가 너무 커서 인쇄할 수 없습니다');
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+    if (buf.subarray(0, 1024).indexOf('%PDF-') < 0) throw new Error('PDF 파일이 아닙니다');
+    if (printBusy) throw new Error('이미 인쇄 중입니다');
+    printBusy = true;
+    const token = require('crypto').randomUUID();
+    let pw = null, onFromClosed = null;
+    try {
+      printJobs.set(token, buf);
+      pw = new BrowserWindow({ show: false, width: 900, height: 1200, webPreferences: { plugins: true, sandbox: true, contextIsolation: true, nodeIntegration: false } });   // plugins 는 이 숨은 창에만 켠다
+      const win = pw;
+      onFromClosed = () => { if (!win.isDestroyed()) win.destroy(); };
+      from.once('closed', onFromClosed);                          // 보낸 창이 닫히면 숨은 창도 정리
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      win.webContents.on('will-navigate', ev => ev.preventDefault());
+      const loaded = new Promise((resolve, reject) => {
+        const to = setTimeout(() => reject(new Error('PDF 를 불러오는 데 시간이 너무 오래 걸립니다')), PRINT_LOAD_MS);
+        win.webContents.once('did-finish-load', () => { clearTimeout(to); resolve(); });
+        win.webContents.once('did-fail-load', (_ev, code, desc) => { clearTimeout(to); reject(new Error('PDF 를 불러오지 못했습니다 (' + desc + ')')); });
+        win.once('closed', () => { clearTimeout(to); reject(new Error('인쇄 창이 닫혔습니다')); });
+      });
+      win.loadURL('app://printjob/' + token + '.pdf').catch(() => {});   // 실패는 did-fail-load 로 처리
+      await loaded;
+      await wait(500);                                          // 내장 PDF 뷰어가 첫 화면을 그릴 시간
+      if (win.isDestroyed()) throw new Error('인쇄 창이 닫혔습니다');
+      return await new Promise(resolve => {
+        win.once('closed', () => resolve({ status: 'failed', reason: '인쇄 창이 닫혔습니다' }));   // print 콜백이 안 불린 채 창이 파괴돼도 끝나게
+        win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
+          if (success) resolve({ status: 'printed' });
+          else resolve({ status: /cancel/i.test(String(reason)) ? 'cancelled' : 'failed', reason: String(reason || '') });
+        });
+      });
+    } catch (err) {
+      return { status: 'failed', reason: String(err.message || err) };
+    } finally {
+      if (onFromClosed) from.removeListener('closed', onFromClosed);
+      printJobs.delete(token);
+      if (pw && !pw.isDestroyed()) pw.destroy();
+      printBusy = false;
+    }
+  });
   app.setAppUserModelId('kim.glory.pdfgongjakso');
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     protocol.handle('app', async req => {
-      let rel = decodeURIComponent(new URL(req.url).pathname);
+      const u0 = new URL(req.url);
+      if (u0.host === 'printjob') {                             // 인쇄 중인 PDF(메모리): 토큰을 아는 요청에만, 인쇄가 끝나면 사라진다
+        const b = printJobs.get(u0.pathname.replace(/^\//, '').replace(/\.pdf$/, ''));
+        return b ? new Response(b, { headers: { 'content-type': 'application/pdf' } }) : new Response('Not found', { status: 404 });
+      }
+      let rel = decodeURIComponent(u0.pathname);
       if (rel === '/' || rel === '') rel = '/index.html';
       const f = path.normalize(path.join(root, rel));
       if (!f.startsWith(root)) return new Response('Forbidden', { status: 403 });
@@ -208,7 +328,7 @@ else {
       } catch { return new Response('Not found', { status: 404 }); }
     });
     trackDownloads();
-    createWindow();
+    createWindow(initial); initial = null;
     registerAssociations(false).catch(() => {});
   });
   app.on('window-all-closed', () => app.quit());

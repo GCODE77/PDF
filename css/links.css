@@ -1,0 +1,5 @@
+/* PDF 안 링크 영역: 선택·손 도구에서만 클릭을 받는다 */
+.linkLayer{position:absolute;inset:0;pointer-events:none;z-index:2}
+.linkLayer .lk{position:absolute;display:block;background:transparent;pointer-events:none;border-radius:2px}
+.tool-select .linkLayer .lk,.tool-hand .linkLayer .lk{pointer-events:auto;cursor:pointer}
+.tool-select .linkLayer .lk:hover,.tool-hand .linkLayer .lk:hover,.linkLayer .lk:focus-visible{background:#1473e61f;outline:1px solid #1473e666}

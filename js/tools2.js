@@ -10,6 +10,7 @@ import { blankPagesDialog } from './blank.js';
 import { orientDialog } from './orient.js';
 import { duplicatePagesDialog } from './dup.js';
 import { aiMarkdownDialog } from './aimd.js';
+import { isNative } from './native.js';
 
 const MM = 72 / 25.4;
 const inp = (attrs = {}) => h('input', { class: 'inp', ...attrs });
@@ -94,7 +95,8 @@ export async function cropDialog() {
 }
 
 // ---------- 문서 나누기 ----------
-export async function splitDialog() {
+// v2.0: 진입점은 아래 splitDialog(split.js 새 대화상자)로 바뀌었다. 이 옛 대화상자는 롤백용으로만 남겨 두며 어디서도 부르지 않는다
+export async function splitDialogLegacy() {
   if (!await needDoc()) return;
   const mode = seg('splitm', [['n', 'N쪽마다', '예: 5쪽씩 나누기'], ['r', '범위로', '예: 1-3, 4-6, 7-'], ['one', '한 쪽씩', '쪽마다 파일 1개']], 'n', v => { nIn.hidden = v !== 'n'; rIn.hidden = v !== 'r'; });
   const nIn = inp({ type: 'number', value: Math.max(1, Math.ceil(S.n / 2)), min: 1 });
@@ -538,12 +540,44 @@ function sendDialog(kind) {
 export const signRequestDialog = () => needDoc().then(ok => ok && sendDialog('sign'));
 export const reviewRequestDialog = () => needDoc().then(ok => ok && sendDialog('review'));
 
+// ---------- 문서 나누기 새 진입점 (v2.0, split.js 동적 import) ----------
+export async function splitDialog() {
+  const m = await import('./split.js');
+  return m.splitDialog();
+}
+
 // ---------- 인쇄 · 소리내어 읽기 ----------
+// v2.0: 새 인쇄 대화상자(printdlg.js)로 연결. 파일이 없거나 불러오기에 실패하면 옛 방식(printDocLegacy)으로 되돌아간다
 export async function printDoc() {
+  let dlg;
+  try { dlg = (await import('./printdlg.js')).printDialog; } catch (e) { console.warn('인쇄 대화상자를 불러오지 못해 옛 인쇄로 대체합니다', e); }
+  if (typeof dlg !== 'function') return printDocLegacy();
+  return dlg();
+}
+// 옛 인쇄: 문서 전체를 그대로 브라우저 인쇄 창으로 (롤백·폴백용)
+export async function printDocLegacy() {
   if (!await needDoc()) return;
   const bz = busy('인쇄 준비 중…');
   try {
     const bytes = await D.currentBytes();
+    if (isNative) {                                              // 안드로이드 앱: WebView 는 window.print 가 없으므로 인쇄용 PDF 를 저장·공유(거기서 프린터 앱·인쇄 서비스로 보낸다)
+      bz.close();
+      download(bytes, baseName(S.name) + '_인쇄용.pdf', 'application/pdf');
+      toast('이 기기는 바로 인쇄할 수 없어 PDF 를 저장·공유합니다. 열린 창에서 프린터 앱을 고르세요');
+      return;
+    }
+    if (window.electronAPI?.printPdf) {                         // 설치 앱: 메인 프로세스가 직접 인쇄. 성공·취소는 여기서 끝, 실패하면 아래 iframe 방식으로
+      bz.close();
+      const bz2 = busy('인쇄 창을 여는 중… (인쇄 창이 뜨지 않으면 작업 표시줄을 확인하세요)');
+      try { const rb = document.querySelector('#busy .btnrow'); if (rb) rb.style.display = 'none'; } catch { /* 표시만 */ }
+      try {
+        const r = await window.electronAPI.printPdf(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+        if (r?.status === 'printed') { toast('인쇄를 보냈습니다'); return; }
+        if (r?.status === 'cancelled') { toast('인쇄를 취소했습니다'); return; }
+        console.warn('설치 앱 인쇄 실패, 브라우저 인쇄로 대체합니다', r?.reason);
+      } catch (e) { console.warn('설치 앱 인쇄 실패, 브라우저 인쇄로 대체합니다', e); }
+      finally { bz2.close(); }
+    }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
     const fr = h('iframe', { src: url, style: { position: 'fixed', right: 0, bottom: 0, width: '1px', height: '1px', border: 0, opacity: 0 } });
     document.body.append(fr);

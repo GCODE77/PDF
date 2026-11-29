@@ -57,6 +57,41 @@ export async function splitPdf(bytes, groups) {
   return out;
 }
 
+// 나누기 보조(js/split.js 가 씀): 원본을 한 번만 열어 두고 묶음마다 저장한다(용량 측정과 실제 저장이 같은 길). 결과는 splitPdf 와 같다.
+export async function openSplitter(bytes) {
+  const src = await PDFDocument.load(bytes);
+  detachPageLinks(src);
+  return {
+    pageCount: src.getPageCount(),
+    async save(g) {
+      const d = await PDFDocument.create();
+      (await d.copyPages(src, g)).forEach(p => d.addPage(p));
+      relinkPageLinks(d, k => { const j = g.indexOf(k); return j < 0 ? undefined : j; });
+      return finalizeSave(d);
+    },
+  };
+}
+
+// 쪽마다 대략의 용량 무게(바이트): 내용 스트림 + 쪽이 직접 쓰는 그림·폼 스트림. 용량 분할의 첫 추정에만 쓰고 최종은 실측한다.
+export async function pageWeights(bytes) {
+  const { PDFName, PDFArray, PDFDict, PDFStream } = L;
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const len = o => (o instanceof PDFStream ? (o.contents ? o.contents.length : (o.getContentsSize ? o.getContentsSize() : 0)) : 0);
+  const weights = doc.getPages().map(page => {
+    let w = 200;
+    const c = page.node.lookup(PDFName.of('Contents'));
+    if (c instanceof PDFArray) { for (let i = 0; i < c.size(); i++) w += len(c.lookup(i)); } else w += len(c);
+    const res = page.node.Resources && page.node.Resources();
+    const xo = res instanceof PDFDict ? res.lookup(PDFName.of('XObject')) : null;
+    if (xo instanceof PDFDict) {
+      const seen = new Set();
+      for (const [, ref] of xo.entries()) { const k = String(ref); if (seen.has(k)) continue; seen.add(k); w += len(xo.context.lookup(ref)); }
+    }
+    return w;
+  });
+  return { weights, total: bytes.length };
+}
+
 export async function getMeta(bytes) {
   const d = await PDFDocument.load(bytes, { updateMetadata: false });
   return { title: d.getTitle() || '', author: d.getAuthor() || '', subject: d.getSubject() || '', keywords: d.getKeywords() || '', creator: d.getCreator() || '', producer: d.getProducer() || '', pages: d.getPageCount() };

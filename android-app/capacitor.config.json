@@ -1,0 +1,11 @@
+{
+  "appId": "io.github.gcode77.pdfgongjakso",
+  "appName": "PDF 공작소",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {}
+}

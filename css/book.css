@@ -1,0 +1,4 @@
+/* 책 보기(한 장씩/펼침면 넘김) 전용. 쪽 넘김은 가벼운 가로 이동 전환만 쓴다(3D 없음). */
+@keyframes bk-in { from { transform: translateX(var(--bk-from, 36px)); opacity: .15; } to { transform: none; opacity: 1; } }
+.page.bk-in { animation: bk-in .22s ease-out both; }
+@media (prefers-reduced-motion: reduce) { .page.bk-in { animation: none; } }

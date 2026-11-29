@@ -4,3 +4,17 @@ node_modules/
 tests/
 research.md
 plan.md
+research_v1.8.md
+plan_v1.8.md
+
+# 안드로이드 앱 빌드 산출물(소스만 저장소에 둔다)
+android-app/dist/
+android-app/node_modules/
+android-app/www/
+android-app/android/
+*.apk
+*.aab
+*.jks
+*.keystore
+signing.properties
+progress.md

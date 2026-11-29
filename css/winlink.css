@@ -1,0 +1,8 @@
+/* 새 창 · 탭 분리 (js/winlink.js) */
+.wl-menu{position:fixed;z-index:80;min-width:150px;background:var(--card,#fff);color:var(--text,#222);border:1px solid var(--line,#d5d9e0);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.18);padding:4px;display:flex;flex-direction:column}
+.wl-mi{all:unset;box-sizing:border-box;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:14px;white-space:nowrap}
+.wl-mi:hover,.wl-mi:focus-visible{background:rgba(26,115,232,.12)}
+.wl-sync{margin-left:8px;align-self:center;font-size:12px;font-weight:700;padding:4px 10px;border-radius:14px;border:1px solid var(--line,#d5d9e0);background:transparent;color:inherit;cursor:pointer;white-space:nowrap}
+.wl-sync[aria-pressed="true"]{background:#e8f1fd;color:var(--blue,#1a73e8);border-color:var(--blue,#1a73e8)}
+.wl-sync[hidden]{display:none}
+@media (max-width:820px){.wl-sync,.wl-menu{display:none!important}}

@@ -1,7 +1,7 @@
 // 새 버전 확인 · 알림 · 업데이트 (© 2026 GLORY KIM)
 import { S, $, h, toast, busy, icon, modal } from './state.js';
 
-export const VERSION = '1.9.1';
+export const VERSION = '2.0.0';
 const REMOTE = 'https://gcode77.github.io/PDF/version.json';
 const RELEASES = 'https://github.com/GCODE77/PDF/releases/latest';
 const isDesktopApp = !!window.electronAPI;
@@ -64,6 +64,8 @@ function showBar(v) {
 }
 
 export async function checkUpdate({ manual = false } = {}) {
+  // 안드로이드 앱(APK)은 웹 파일이 앱 안에 들어 있어 웹/Windows 방식으로 갱신하지 않는다 (새 APK 파일을 받아 설치)
+  if (window.Capacitor?.isNativePlatform?.()) { if (manual) toast('안드로이드 앱은 새 설치 파일(APK)을 받아 설치하면 업데이트됩니다'); return; }
   try {
     const r = await fetch(REMOTE + '?t=' + Date.now(), { cache: 'no-store' });
     const v = await r.json();

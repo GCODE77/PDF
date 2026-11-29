@@ -1,0 +1,27 @@
+/* 앱 설치 · 다운로드 창 (기기별 카드) */
+.inst-wrap{display:flex;flex-direction:column;gap:12px;min-width:0}
+.inst-wrap p{margin:0}
+.inst-card{border:1.5px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;background:var(--card);min-width:0}
+.inst-card h3{margin:0;font-size:16px}
+.inst-card .steps{padding-left:22px}
+.inst-card .btnrow{flex-direction:column;align-items:stretch}
+.inst-btn{min-height:48px;white-space:normal;text-align:center;line-height:1.35;padding:8px 16px;width:100%;box-sizing:border-box;text-decoration:none}
+.inst-btn:disabled{opacity:.5;cursor:not-allowed}
+.inst-warn{margin:0;padding:10px 12px;border-radius:8px;background:#fff4e0;border:1px solid #f0c987;color:#6a4300;font-size:13.5px;line-height:1.5;display:flex;flex-direction:column;gap:8px}
+.inst-ok{margin:0;padding:12px;border-radius:8px;background:#e6f5ec;border:1px solid #9fd5b4;color:#145c33;font-weight:700}
+.inst-fig{border:1px solid var(--line);border-radius:10px;padding:8px;background:var(--bg)}
+.inst-fig svg{display:block;width:100%;height:auto}
+.inst-fig .sv-frame rect{fill:#fff;stroke:#b9bec6;stroke-width:1.5}
+.inst-fig .sv-num circle{fill:var(--blue)}
+.inst-fig .sv-numt text{fill:#fff;font-size:11px;font-weight:700}
+.inst-fig .sv-bar{fill:#eef0f3;stroke:#c4c9d0}
+.inst-fig .sv-hot,.inst-fig .sv-hot2{fill:var(--blue-l);stroke:var(--blue);stroke-width:2}
+.inst-fig .sv-hotl rect,.inst-fig .sv-hotl path{fill:none;stroke:var(--blue);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.inst-fig .sv-row rect{fill:#f0f2f5;stroke:none}
+.inst-fig .sv-row rect.sv-hot2{fill:var(--blue-l);stroke:var(--blue);stroke-width:2}
+.inst-fig .sv-t{fill:var(--ink);font-size:11px;font-family:var(--font)}
+.inst-fig .sv-b{font-weight:800;fill:var(--blue-d)}
+.inst-other{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:10px}
+.inst-other>summary{cursor:pointer;min-height:48px;display:flex;align-items:center;font-weight:700;font-size:14px;color:var(--blue-d)}
+.inst-other[open]>summary{margin-bottom:6px}
+.inst-other>.inst-card{margin-bottom:10px}

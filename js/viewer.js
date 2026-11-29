@@ -1,5 +1,5 @@
 // 뷰어(페이지 표시 · 확대/축소) + 편집 개체(텍스트·메모·서명·이미지·형광펜·펜·가리기)
-import { S, $, $$, h, icon, emit, on, toast, uid, pickFiles } from './state.js';
+import { S, $, $$, h, icon, emit, on, toast, uid, pickFiles, modal } from './state.js';
 import { FS, LH, BASE, whiteToAlpha, pixelate, mosaicTile, MOSAIC_LEVELS, MOSAIC_NOTE } from './pdfcore.js';
 import { editableLines, sampleRegion } from './layout.js';
 import { allFonts, GROUP_ORDER, cssFamily, loadDisplay, isLoaded, hasBold, measure, baseOf, addUserFont } from './textfonts.js';
@@ -7,9 +7,12 @@ import * as D from './doc.js';
 
 const GAP = 14, PAD = 16;
 // 페이지 표시 방식: 한 페이지 / 스크롤 / 두 페이지 / 두 페이지 스크롤 / 네 페이지(2×2) / 네 열 스크롤
-const LAYOUTS = { single: { cols: 1, per: 1, cont: false }, scroll: { cols: 1, cont: true }, two: { cols: 2, per: 2, cont: false }, twoscroll: { cols: 2, cont: true }, four: { cols: 2, per: 4, cont: false }, fourscroll: { cols: 4, cont: true } };
-const LY = () => LAYOUTS[S.layout?.mode] || LAYOUTS.scroll;
-const loadLayout = () => { try { const v = JSON.parse(localStorage.getItem('pdfg.layout') || 'null'); if (v && LAYOUTS[v.mode]) return { mode: v.mode, gap: v.gap !== false, cover: !!v.cover }; } catch { /* 기본값 */ } return { mode: 'scroll', gap: true, cover: false }; };
+const LAYOUTS = { single: { cols: 1, per: 1, cont: false }, scroll: { cols: 1, cont: true }, two: { cols: 2, per: 2, cont: false }, twoscroll: { cols: 2, cont: true }, four: { cols: 2, per: 4, cont: false }, fourscroll: { cols: 4, cont: true }, book: { cols: 2, per: 2, cont: false, book: true } };
+// 책 보기: 폰 세로처럼 화면이 좁고 길면 펼침면 대신 한 장씩 보여 준다
+const bookSingle = () => !!viewerEl && matchMedia('(max-width: 820px)').matches && viewerEl.clientWidth < viewerEl.clientHeight;
+const LY = () => { const L = LAYOUTS[S.layout?.mode] || LAYOUTS.scroll; return L.book && bookSingle() ? { ...L, cols: 1, per: 1 } : L; };
+export const isBook = () => S.layout?.mode === 'book';
+const loadLayout = () => { try { const v = JSON.parse(localStorage.getItem('pdfg.layout') || 'null'); if (v && LAYOUTS[v.mode]) return { mode: v.mode, gap: v.gap !== false, cover: !!v.cover, rtl: !!v.rtl }; } catch { /* 기본값 */ } return { mode: 'scroll', gap: true, cover: false, rtl: false }; };
 const saveLayout = () => { try { localStorage.setItem('pdfg.layout', JSON.stringify(S.layout)); } catch { /* 저장 불가 */ } };
 const FIELD_LABEL = { text: '텍스트', check: '체크', radio: '선택', drop: '목록', sign: '서명' };
 const HLT = new Set(['highlight', 'underline', 'strike']);
@@ -32,7 +35,10 @@ export async function initViewer() {
   on('doc-loaded', build);
   on('overlays-changed', () => { renderOverlays(); info.forEach((_, i) => buildEditLayer(i)); });
   viewerEl.addEventListener('scroll', () => requestAnimationFrame(kick), { passive: true });
-  new ResizeObserver(() => { if (S.fit && S.pdf) fit(S.fit, true); else kick(); }).observe(viewerEl);
+  new ResizeObserver(() => {
+    if (isBook() && S.pdf && info.length && bookSingle() !== lastSingle) { relayout(); return; }     // 폰을 돌려 펼침면 <-> 한 장으로 바뀜
+    if (S.fit && S.pdf) fit(S.fit, true); else kick();
+  }).observe(viewerEl);
   viewerEl.addEventListener('pointerdown', e => {
     pointerDown = true;
     if (!e.target.closest('.obj, #objbar, .hd, .rotx')) deselect();
@@ -49,6 +55,7 @@ export async function initViewer() {
   initPinch();
   initHighlightSelection();
   addEventListener('keydown', onKey);
+  initBook();
   on('tool', updateBar);
   on('selection', updateBar);
 }
@@ -123,9 +130,10 @@ async function build({ keepPage, fresh }) {
     p.canvas = (o && o.canvas.width > 0 && Math.abs(o.w / o.h - w / hh) < 0.004) ? o.canvas : h('canvas');
     p.textEl = h('div', { class: 'textLayer' });
     p.hlEl = h('div', { class: 'hlLayer' });
+    p.linkEl = h('div', { class: 'linkLayer' });
     p.ovEl = h('div', { class: 'ovl' });
     p.editEl = h('div', { class: 'editLayer' });
-    p.el = h('div', { class: 'page', 'data-p': i }, p.canvas, p.textEl, p.hlEl, p.ovEl, p.editEl, h('span', { class: 'pno' }, String(i + 1)));
+    p.el = h('div', { class: 'page', 'data-p': i }, p.canvas, p.textEl, p.hlEl, p.linkEl, p.ovEl, p.editEl, h('span', { class: 'pno' }, String(i + 1)));
     bindPage(p, i);
     pagesEl.append(p.el);
     info.push(p);
@@ -151,7 +159,24 @@ function applyGrid() {
   st.gap = gapPx + 'px';
   if (L.cols > 1) { st.display = 'grid'; st.gridTemplateColumns = `repeat(${L.cols}, max-content)`; st.justifyContent = 'center'; st.alignItems = 'start'; }
   else { st.display = ''; st.gridTemplateColumns = ''; st.justifyContent = ''; st.alignItems = ''; }
-  if (info[0]) info[0].el.style.gridColumnStart = (L.cols === 2 && S.layout.cover) ? '2' : '';
+  info.forEach(p => { p.el.style.gridColumnStart = ''; p.el.style.gridRowStart = ''; });
+  if (L.book && L.cols === 2) {
+    bookCols();
+    // 펼침면에서 각 쪽의 칸을 직접 정한다(왼쪽 철: 앞 쪽이 왼쪽 칸, 오른쪽 철: 앞 쪽이 오른쪽 칸). 홀로 남은 쪽도 짝이 있었을 자리에 둔다
+    const rtl = !!S.layout.rtl, cv = !!S.layout.cover;
+    info.forEach((p, i) => {
+      const n = i + 1, first = cv ? (n === 1 || n % 2 === 0) : (n % 2 === 1);   // 펼침면의 앞 쪽인가
+      p.el.style.gridColumnStart = String(rtl ? (first ? 2 : 1) : (first ? 1 : 2));
+      p.el.style.gridRowStart = '1';                                              // 같은 펼침면의 두 쪽은 항상 같은 줄(뒤 쪽이 앞 칸으로 가도 다음 줄로 밀리지 않게)
+      if (cv && n === 1) p.el.style.gridColumnStart = rtl ? '1' : '2';           // 표지 단독: 왼쪽 철은 오른쪽 칸, 오른쪽 철은 왼쪽 칸
+    });
+  } else if (L.cols === 2 && S.layout.cover && info[0]) info[0].el.style.gridColumnStart = '2';
+}
+// 책 보기: 열 폭을 보이는 쪽 폭으로 고정(안 보이는 짝의 칸 폭이 0 이 되어 홀로 남은 쪽이 가운데로 가는 것을 막는다)
+function bookCols() {
+  if (!isBook() || LY().cols !== 2 || !info.length) return;
+  const w = Math.max(...groupOf(S.curPage).map(n => (info[n - 1]?.w || 0) * scale()));
+  if (w > 0) pagesEl.style.gridTemplateColumns = `repeat(2, ${w}px)`;
 }
 function groupOf(n) {
   const per = LY().per || 1;
@@ -171,7 +196,7 @@ function layout() {
   info.forEach(p => { p.el.style.width = p.w * k + 'px'; p.el.style.height = p.h * k + 'px'; });
   measureTops();
   $$('.obj', pagesEl).forEach(el => { const f = findObj(el.dataset.id); if (f) styleObj(el, f.o); });
-  info.forEach(p => { p.gen++; p.task?.cancel?.(); p.rendered = false; p.rendering = false; p.textEl.replaceChildren(); });
+  info.forEach(p => { p.gen++; p.task?.cancel?.(); p.rendered = false; p.rendering = false; p.textEl.replaceChildren(); p.linkEl.replaceChildren(); });
   kick();
   emit('zoom');
 }
@@ -211,9 +236,61 @@ export function stepPage(dir) {
   scrollToPage(dir > 0 ? g[g.length - 1] + 1 : g[0] - 1);
 }
 export const layoutState = () => ({ ...S.layout, ...LY() });
-function relayout() { if (!info.length) return; layout(); fit(LY().cont ? (S.fit || 'auto') : 'page'); scrollToPage(S.curPage); }
+function relayout() { if (!info.length) return; lastSingle = bookSingle(); layout(); fit(LY().cont ? (S.fit || 'auto') : 'page'); scrollToPage(S.curPage); }
 export function setLayout(mode) { if (!LAYOUTS[mode]) return; S.layout.mode = mode; saveLayout(); relayout(); }
 export function setLayoutOpt(key, val) { S.layout[key] = val; saveLayout(); relayout(); }
+let lastSingle = false;
+// ---- 책 보기: 가로 이동 전환 ----
+function bookAnim(dir) {
+  const vis = (S.layout.rtl ? -dir : dir) * 36;          // 다음 쪽은 읽는 방향 쪽에서 들어온다
+  info.forEach(p => {
+    if (p.el.style.display === 'none') return;
+    p.el.style.setProperty('--bk-from', vis + 'px');
+    p.el.classList.remove('bk-in'); void p.el.offsetWidth; p.el.classList.add('bk-in');
+    setTimeout(() => p.el.classList.remove('bk-in'), 400);
+  });
+}
+// 책 보기에서 보이는 왼쪽(-1)/오른쪽(+1) 이동이 읽는 순서로 앞(-1)/뒤(+1)인지
+const bookDir = side => (S.layout.rtl ? -side : side);
+function initBook() {
+  const free = () => (S.tool === 'select' || S.tool === 'hand') && !S.selected && !$('#modal-root')?.children.length;
+  addEventListener('keydown', e => {
+    if (!isBook() || !S.pdf || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;     // PageUp/PageDown 은 main.js 가 stepPage 로 처리
+    if (e.target.closest?.('input, textarea, select, [contenteditable]') || e.target.isContentEditable || !free()) return;
+    e.preventDefault();
+    stepPage(bookDir(e.key === 'ArrowRight' ? 1 : -1));
+  });
+  // 화면 가장자리 클릭
+  let down = null;
+  viewerEl.addEventListener('pointerdown', e => { down = e.pointerType === 'mouse' && e.button !== 0 ? null : { x: e.clientX, y: e.clientY, t: Date.now() }; });
+  viewerEl.addEventListener('click', e => {
+    if (!isBook() || !S.pdf || !down || !free()) return;
+    const d = down; down = null;
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6 || Date.now() - d.t > 600) return;
+    if (e.target.closest('.obj, #objbar, .hd, .rotx, .lk, a, button, input, textarea, select') || !getSelection().isCollapsed) return;
+    const r = viewerEl.getBoundingClientRect(), zone = Math.min(120, r.width * 0.15), x = e.clientX - r.left;
+    if (x < zone) stepPage(bookDir(-1)); else if (x > r.width - zone) stepPage(bookDir(1));
+  });
+  // 한 손가락 가로 스와이프(확대 중에는 가장자리에 이미 닿은 채로 더 밀 때만)
+  let sw = null;
+  viewerEl.addEventListener('touchstart', e => { sw = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, sl: viewerEl.scrollLeft, tg: e.target } : null; }, { passive: true });
+  viewerEl.addEventListener('touchmove', e => { if (e.touches.length > 1) sw = null; }, { passive: true });
+  viewerEl.addEventListener('touchend', e => {
+    const s = sw; sw = null;
+    if (!s || !isBook() || !S.pdf || !free() || e.changedTouches.length !== 1) return;
+    if (s.tg.closest?.('.obj, #objbar, .hd, .rotx, .lk')) return;
+    const dx = e.changedTouches[0].clientX - s.x, dy = e.changedTouches[0].clientY - s.y;
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    const max = viewerEl.scrollWidth - viewerEl.clientWidth, sl = viewerEl.scrollLeft;
+    if (max > 2) {                                    // 확대되어 가로로 밀리는 상태
+      if (Math.abs(sl - s.sl) > 1) return;            // 이번 동작에서 화면이 움직였으면 가장자리 도달일 뿐
+      if (dx < 0 && sl < max - 2) return;             // 왼쪽으로 밀기 = 오른쪽 가장자리에 닿아 있어야 함
+      if (dx > 0 && sl > 2) return;
+    }
+    stepPage(bookDir(dx < 0 ? 1 : -1));               // 왼쪽으로 밀면 보이는 오른쪽 쪽이 나옴
+  });
+}
 let autoTimer = null;
 export function toggleAutoScroll(on) {
   const want = on ?? !autoTimer;
@@ -224,7 +301,19 @@ export function toggleAutoScroll(on) {
 }
 export function scrollToPage(n, smooth = false) {
   n = Math.max(1, Math.min(S.n, n));
-  if (!LY().cont) { S.curPage = n; applyVisibility(); measureTops(); viewerEl.scrollTo({ top: 0, left: 0 }); kick(); emit('page-changed'); return; }
+  if (!LY().cont) {
+    const was = groupOf(S.curPage)[0], book = isBook();
+    S.curPage = n; bookCols(); applyVisibility(); measureTops();
+    let left = 0;
+    if (book) {                                           // 책 보기는 읽기 시작하는 쪽 가장자리에서 시작(조금만 넘치면 가운데)
+      const max = Math.max(0, viewerEl.scrollWidth - viewerEl.clientWidth);
+      left = max <= 40 ? max / 2 : (S.layout.rtl ? max : 0);
+    }
+    viewerEl.scrollTo({ top: 0, left });
+    const now = groupOf(n)[0];
+    if (book && now !== was) bookAnim(now > was ? 1 : -1);
+    kick(); emit('page-changed'); return;
+  }
   viewerEl.scrollTo({ top: Math.max(0, tops[n - 1] - 8), behavior: smooth ? 'smooth' : 'instant' });
   S.curPage = n; emit('page-changed');
 }
@@ -248,7 +337,7 @@ function kick() {
     else if (p.rendered && (b < top - vh * 4 || t > top + vh * 5)) release(p);
   });
 }
-function release(p) { p.rendered = false; p.canvas.width = 0; p.canvas.height = 0; p.textEl.replaceChildren(); }
+function release(p) { p.rendered = false; p.canvas.width = 0; p.canvas.height = 0; p.textEl.replaceChildren(); p.linkEl.replaceChildren(); }
 
 async function renderPage(i) {
   const p = info[i], g = p.gen, sc = scale();
@@ -272,6 +361,7 @@ async function renderPage(i) {
     cv.width = tmp.width; cv.height = tmp.height;
     cv.getContext('2d').drawImage(tmp, 0, 0);
     tmp.width = 0;
+    drawLinks(i, page, vp, g);
     p.textEl.style.setProperty('--total-scale-factor', sc);
     p.textEl.style.setProperty('--scale-factor', sc);
     p.textEl.replaceChildren();
@@ -310,10 +400,98 @@ export function scrollToRect(i, rect) {
   viewerEl.scrollTo({ top: Math.max(0, tops[i] + rect[1] * k - viewerEl.clientHeight * 0.3), behavior: 'smooth' });
 }
 
+
+// ======================== PDF 안 링크 ========================
+// 쪽을 그린 뒤 그 쪽의 링크 주석을 읽어 투명 클릭 영역을 올린다(쪽당 getAnnotations 한 번, 문서 객체별 캐시).
+// 선택·손 도구에서만 눌린다(css/links.css). 해석은 열려 있는 S.pdf 기준이다.
+const linkCache = new WeakMap(), destCache = new WeakMap();
+const LINK_OK = ['http:', 'https:', 'mailto:'];
+function getLinks(pdf, pi) {
+  let m = linkCache.get(pdf); if (!m) linkCache.set(pdf, m = new Map());
+  if (!m.has(pi)) m.set(pi, pdf.getPage(pi + 1).then(pg => pg.getAnnotations()).then(l => l.filter(a => a.subtype === 'Link' && Array.isArray(a.rect))).catch(() => []));
+  return m.get(pi);
+}
+// 이름·배열 목적지 -> 쪽 번호(0 시작), 못 풀면 -1
+function destPageIndex(pdf, dest) {
+  let m = destCache.get(pdf); if (!m) destCache.set(pdf, m = new Map());
+  const key = typeof dest === 'string' ? 'n:' + dest : null;
+  if (key && m.has(key)) return m.get(key);
+  const pr = (async () => {
+    try {
+      const d = typeof dest === 'string' ? await pdf.getDestination(dest) : dest;
+      const r = Array.isArray(d) ? d[0] : null;
+      if (!r || typeof r !== 'object') return -1;
+      const idx = await pdf.getPageIndex(r);
+      return Number.isInteger(idx) && idx >= 0 && idx < pdf.numPages ? idx : -1;
+    } catch { return -1; }
+  })();
+  if (key) m.set(key, pr);
+  return pr;
+}
+// 바깥 주소 판정: {ok, url} 또는 {ok:false, why}
+export function checkLinkUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { ok: false, why: 'none' };
+  let u; try { u = new URL(s); } catch { return { ok: false, why: 'rel' }; }       // 접속 방식이 없는 주소(다른 파일 경로 등)
+  if (!LINK_OK.includes(u.protocol)) return { ok: false, why: 'scheme', scheme: u.protocol };
+  return { ok: true, url: u.href };
+}
+function confirmOpenUrl(url) {
+  if ($('#modal-root')?.children.length) return;
+  modal({
+    title: '링크 열기',
+    body: [h('p', {}, '이 문서의 링크가 아래 주소를 열려고 합니다. 믿을 수 있는 주소인지 확인하세요.'), h('p', { class: 'linkurl', style: { wordBreak: 'break-all', fontFamily: 'monospace', background: '#f3f4f6', padding: '8px 10px', borderRadius: '8px', userSelect: 'text' } }, url)],
+    actions: [{ label: '취소', kind: 'ghost' }, { label: '열기', kind: 'primary', run: () => { window.open(url, '_blank', 'noopener,noreferrer'); } }],
+  });
+}
+export async function followLink(a, pdf = S.pdf) {
+  if (pdf !== S.pdf) return;
+  const raw = a.url || a.unsafeUrl;
+  if (raw) {
+    const c = checkLinkUrl(raw);
+    if (c.ok) confirmOpenUrl(c.url);
+    else if (c.why === 'scheme') toast(`보안을 위해 ${c.scheme.replace(':', '')} 주소는 열지 않습니다. http, https, mailto 주소만 열 수 있습니다`, 'err');
+    else toast('이 링크는 지원하지 않습니다');
+    return;
+  }
+  if (a.dest) {
+    const idx = await destPageIndex(pdf, a.dest);
+    if (pdf !== S.pdf) return;
+    if (idx < 0) toast('이 링크는 지원하지 않습니다'); else scrollToPage(idx + 1);
+    return;
+  }
+  toast('이 링크는 지원하지 않습니다');
+}
+function drawLinks(i, page, vp, g) {
+  const p = info[i], pdf = S.pdf; if (!p || !pdf) return;
+  getLinks(pdf, i).then(list => {
+    if (g !== p.gen || pdf !== S.pdf || !p.rendered && !p.rendering) return;
+    const frag = document.createDocumentFragment();
+    for (const a of list) {
+      const t = vp.transform, X = (x, y) => t[0] * x + t[2] * y + t[4], Y = (x, y) => t[1] * x + t[3] * y + t[5];   // pdf.js 6 에는 convertToViewportRectangle 이 없어 뷰포트 행렬(회전·CropBox 반영)로 직접 변환
+      const x1 = X(a.rect[0], a.rect[1]), y1 = Y(a.rect[0], a.rect[1]), x2 = X(a.rect[2], a.rect[3]), y2 = Y(a.rect[2], a.rect[3]);
+      const l = Math.min(x1, x2), tp = Math.min(y1, y2), w = Math.abs(x2 - x1), hh = Math.abs(y2 - y1);
+      if (!(w >= 1 && hh >= 1)) continue;
+      const raw = a.url || a.unsafeUrl;
+      if (!raw && !a.dest) continue;                             // 동작이 없는 링크는 영역을 만들지 않는다
+      const el = h('a', { class: 'lk', role: 'link', tabindex: linkTabIdx(), style: { left: l + 'px', top: tp + 'px', width: w + 'px', height: hh + 'px' } });
+      if (raw) el.title = checkLinkUrl(raw).url || String(raw).trim();
+      else { el.title = '이동'; destPageIndex(pdf, a.dest).then(n => { if (n >= 0) el.title = `${n + 1}쪽으로 이동`; }); }
+      el.addEventListener('pointerdown', e => e.stopPropagation());   // 손 도구 끌기·쪽 넘김이 가로채지 않게
+      el.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); followLink(a, pdf); });
+      el.addEventListener('keydown', e => { if (e.key === 'Enter' && (S.tool === 'select' || S.tool === 'hand')) { e.preventDefault(); followLink(a, pdf); } });
+      frag.append(el);
+    }
+    p.linkEl.replaceChildren(frag);
+  }).catch(e => console.warn('링크 영역 만들기 실패', e));
+}
+
 // ======================== 도구 ========================
+const linkTabIdx = () => (S.tool === 'select' || S.tool === 'hand') ? '0' : '-1';   // 편집 도구 중에는 링크가 Tab 순서에 끼지 않게
 export function setTool(t) {
   S.tool = t;
   viewerEl.className = 'tool-' + t;
+  viewerEl.querySelectorAll('.linkLayer .lk').forEach(el => el.setAttribute('tabindex', linkTabIdx()));
   if (t !== 'select') deselect();
   info.forEach((_, i) => buildEditLayer(i));
   emit('tool');

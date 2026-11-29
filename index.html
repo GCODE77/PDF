@@ -13,6 +13,12 @@
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/split.css">
+<link rel="stylesheet" href="css/book.css">
+<link rel="stylesheet" href="css/winlink.css">
+<link rel="stylesheet" href="css/printdlg.css">
+<link rel="stylesheet" href="css/links.css">
+<link rel="stylesheet" href="css/install.css">
 <script>
 // 앱이 시작되지 못하면(구형 브라우저·네트워크 차단 등) 이유를 화면에 보여 준다
 (function () {
@@ -106,6 +112,34 @@
 <symbol id="i-open" viewBox="0 0 24 24"><path class="s" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 <symbol id="i-lockshield" viewBox="0 0 24 24"><path class="s" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path class="s" d="M9 12l2 2 4-4"/></symbol>
 <symbol id="i-right2" viewBox="0 0 24 24"><path class="s" d="M9 6l6 6-6 6"/></symbol>
+<symbol id="i-saveas" viewBox="0 0 24 24"><path class="s" d="M12 3v11M7 9l5 5 5-5M4 21h9M19 16v6M16 19h6"/></symbol>
+<symbol id="i-closedoc" viewBox="0 0 24 24"><path class="s" d="M12 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v3M14 3v5h5M15 16l5 5M20 16l-5 5"/></symbol>
+<symbol id="i-newwin" viewBox="0 0 24 24"><path class="s" d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 9h16M12 12v5M9.5 14.5h5"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><path class="s" d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17v.01"/></symbol>
+<symbol id="i-keyboard" viewBox="0 0 24 24"><path class="s" d="M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10"/></symbol>
+<symbol id="i-update" viewBox="0 0 24 24"><path class="s" d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></symbol>
+<symbol id="i-install" viewBox="0 0 24 24"><path class="s" d="M3 4h18v12H3zM9 20h6M12 16v4M12 6v6M9 9.5l3 3 3-3"/></symbol>
+<symbol id="i-props" viewBox="0 0 24 24"><path class="s" d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6"/></symbol>
+<symbol id="i-zoomin" viewBox="0 0 24 24"><circle class="s" cx="11" cy="11" r="7"/><path class="s" d="M21 21l-5-5M8 11h6M11 8v6"/></symbol>
+<symbol id="i-zoomout" viewBox="0 0 24 24"><circle class="s" cx="11" cy="11" r="7"/><path class="s" d="M21 21l-5-5M8 11h6"/></symbol>
+<symbol id="i-pagedel" viewBox="0 0 24 24"><path class="s" d="M14 3H6v18h12V7zM14 3v4h4M9 14h6"/></symbol>
+<symbol id="i-blankpage" viewBox="0 0 24 24"><path class="s" stroke-dasharray="3 3" d="M7 3h10v18H7z"/></symbol>
+<symbol id="i-scroll" viewBox="0 0 24 24"><path class="s" d="M6 3h12v18H6zM12 8v8M9.5 13.5L12 16l2.5-2.5M9.5 10.5L12 8l2.5 2.5"/></symbol>
+<symbol id="i-twoscroll" viewBox="0 0 24 24"><path class="s" d="M3 3h8v18H3zM13 3h8v18h-8zM7 9v6M5.5 13.5L7 15l1.5-1.5M17 9v6M15.5 13.5L17 15l1.5-1.5"/></symbol>
+<symbol id="i-fourscroll" viewBox="0 0 24 24"><path class="s" d="M2 3h4v18H2zM8 3h4v18H8zM14 3h4v18h-4zM20 3h2v18h-2zM4 10v4M3 12.8L4 14l1-1.2M10 10v4M9 12.8L10 14l1-1.2"/></symbol>
+<symbol id="i-monitor" viewBox="0 0 24 24"><path class="s" d="M3 4h18v12H3zM9 20h6M12 16v4"/></symbol>
+<symbol id="i-signfield" viewBox="0 0 24 24"><path class="s" d="M4 3h16v18H4zM7 14c1.5-3 2.5-4 3.5-3s.5 2.5 2 1.5 1.5-3.5 3-2.5M7 18h10"/></symbol>
+<symbol id="i-first" viewBox="0 0 24 24"><path class="s" d="M5 4h14M12 20V8M7 13l5-5 5 5"/></symbol>
+<symbol id="i-last" viewBox="0 0 24 24"><path class="s" d="M5 20h14M12 4v12M7 11l5 5 5-5"/></symbol>
+<symbol id="i-speak" viewBox="0 0 24 24"><path class="s" d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect class="s" x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+<symbol id="i-autoscroll" viewBox="0 0 24 24"><path class="s" d="M7 5l5 5 5-5M7 12l5 5 5-5"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path class="s" d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle class="s" cx="12" cy="12" r="4"/><path class="s" d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></symbol>
+<symbol id="i-bookmark" viewBox="0 0 24 24"><path class="s" d="M6 3h12v18l-6-4-6 4z"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path class="s" d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle class="s" cx="12" cy="12" r="3"/></symbol>
+<symbol id="i-paste" viewBox="0 0 24 24"><path class="s" d="M9 4h6v3H9zM15 5h2a2 2 0 0 1 2 2v13H5V7a2 2 0 0 1 2-2h2M9 13h6M9 17h4"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle class="s" cx="12" cy="12" r="9"/><path class="s" d="M12 7v5l3 2"/></symbol>
 </svg>
 
 <div id="app">

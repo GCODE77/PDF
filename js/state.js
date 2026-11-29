@@ -1,4 +1,5 @@
 // 공용 상태 · 유틸리티
+import { isNative, nativeSave } from './native.js';   // 안드로이드 앱(Capacitor)에서만 동작, 웹·Electron 은 영향 없음
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -89,6 +90,11 @@ export function busy(msg = '처리 중…', opts = {}) {
 export const fmtSize = b => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
 
 export function download(data, name, mime = 'application/octet-stream') {
+  if (isNative) {                                  // 안드로이드 앱: blob 앵커 다운로드가 안 되므로 앱 캐시에 쓰고 「공유/저장」 시트를 연다
+    const b = busy('저장 파일을 준비하는 중…');
+    nativeSave(data, name, mime, () => b.close()).catch(e => { b.close(); console.error(e); toast('저장하지 못했습니다: ' + (e?.message || e), 'err'); });
+    return;
+  }
   const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
   const a = h('a', { href: URL.createObjectURL(blob), download: name });
   document.body.append(a);

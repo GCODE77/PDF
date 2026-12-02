@@ -203,7 +203,7 @@ export async function addFormFields(bytes, overlays) {
       const a = g.d2p(o.x, o.y + o.h), c = g.d2p(o.x + o.w, o.y);
       const box = { x: Math.min(a[0], c[0]), y: Math.min(a[1], c[1]), width: Math.abs(c[0] - a[0]), height: Math.abs(c[1] - a[1]) };
       const style = { borderWidth: 1, borderColor: rgb(0.1, 0.45, 0.9), backgroundColor: rgb(0.93, 0.96, 1) };
-      if (o.kind === 'text') { const f = form.createTextField(uniq(o.name)); f.addToPage(page, { ...box, ...style, font }); if (o.multiline) f.enableMultiline(); }
+      if (o.kind === 'text') { const f = form.createTextField(uniq(o.name)); f.addToPage(page, { ...box, ...style, font }); if (o.multiline) f.enableMultiline(); if (o.value) f.setText(o.value); }
       else if (o.kind === 'check') { const f = form.createCheckBox(uniq(o.name)); f.addToPage(page, { ...box, ...style }); }
       else if (o.kind === 'drop') { const f = form.createDropdown(uniq(o.name)); f.addOptions((o.options || 'A,B,C').split(/\s*,\s*/).filter(Boolean)); f.addToPage(page, { ...box, ...style, font }); }
       else if (o.kind === 'radio') { const key = o.name || 'radio'; const r = radios[key] || (radios[key] = form.createRadioGroup(uniq(key))); r.addOptionToPage('선택' + (++ro), page, { ...box, ...style }); }

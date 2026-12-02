@@ -1,5 +1,5 @@
 // 기능 대화상자 모음 (변환 · 압축 · 보안 · 워터마크 · OCR · 서명 …)
-import { S, $, $$, h, icon, toast, busy, modal, fmtSize, download, pickFiles, readBytes, parseRange, baseName, sleep } from './state.js';
+import { S, $, $$, h, icon, toast, busy, modal, closeTopModal, fmtSize, download, pickFiles, readBytes, parseRange, baseName, sleep } from './state.js';
 import * as core from './pdfcore.js';
 import * as D from './doc.js';
 import * as V from './viewer.js';
@@ -380,7 +380,7 @@ export async function securityDialog() {
       row('열기 비밀번호', u), row('확인', u2), row('권한 암호', o), show,
       h('div', { class: 'perm' }, h('b', {}, '허용할 작업'), pl, cl, el),
       h('hr'), h('div', { class: 'btnrow' }, h('span', { class: 'muted small' }, '암호가 걸린 PDF를 열 때는 비밀번호를 입력하면 암호가 해제된 사본으로 열립니다.'),
-        h('button', { class: 'btn small', onclick: async () => { const [f] = await pickFiles('application/pdf,.pdf'); if (f) { document.querySelector('.m-wrap')?.remove(); await S.openBytes(await readBytes(f), f.name); } } }, '암호 PDF 열기'))],
+        h('button', { class: 'btn small', onclick: async () => { const [f] = await pickFiles('application/pdf,.pdf'); if (f) { closeTopModal(); await S.openBytes(await readBytes(f), f.name); } } }, '암호 PDF 열기'))],
     actions: [{ label: '취소' }, {
       label: '보호하여 저장', kind: 'primary', icon: 'lock', run: async () => {
         if (!u.value && !o.value) { toast('열기 비밀번호를 입력해 주세요', 'err'); u.focus(); return false; }
@@ -421,11 +421,11 @@ export async function watermarkDialog() {
         const r = await core.removeWatermark(await D.currentBytes());
         if (!r.removed) { toast('제거할 수 있는 워터마크를 찾지 못했습니다. 아래 방법을 사용해 보세요.', 'err'); return; }
         await D.applyBytes(r.bytes); toast(`워터마크 ${r.removed}개를 제거했습니다`, 'ok');
-        document.querySelector('.m-wrap')?.remove();
+        closeTopModal();
       } catch (e) { err(e); } finally { b.close(); }
     } }, '워터마크 자동 제거')),
     h('p', { class: 'muted small' }, '다른 프로그램에서 문서 내용에 합쳐 넣은 워터마크는 자동 제거가 어렵습니다. 이 경우 「지우개」로 워터마크 위를 가린 뒤 「모든 페이지에 적용」을 누르세요.'),
-    h('div', { class: 'btnrow' }, h('button', { class: 'btn', onclick: () => { document.querySelector('.m-wrap')?.remove(); V.setTool('whiteout'); } }, '지우개 도구로 가리기')));
+    h('div', { class: 'btnrow' }, h('button', { class: 'btn', onclick: () => { closeTopModal(); V.setTool('whiteout'); } }, '지우개 도구로 가리기')));
   const tabs = seg('wmtab', [['add', '워터마크 넣기'], ['rem', '워터마크 지우기']], 'add', v => { addPane.hidden = v !== 'add'; remPane.hidden = v !== 'rem'; m.buttons['넣기'].hidden = v !== 'add'; });
   const m = modal({
     title: '워터마크', body: [tabs.el, addPane, remPane],
@@ -499,7 +499,7 @@ export async function extractDialog() {
     title: '페이지 추출',
     body: [h('p', { class: 'muted' }, '필요한 페이지만 골라 새 PDF로 저장합니다. 원본 문서는 그대로입니다.'),
       row('페이지', range), h('label', { class: 'chk' }, split, '페이지마다 파일 한 개씩 (ZIP)'),
-      h('div', { class: 'btnrow' }, h('button', { class: 'btn small', onclick: () => { document.querySelector('.m-wrap')?.remove(); openOrganizer({ mode: 'extract' }); } }, '썸네일 보고 고르기'))],
+      h('div', { class: 'btnrow' }, h('button', { class: 'btn small', onclick: () => { closeTopModal(); openOrganizer({ mode: 'extract' }); } }, '썸네일 보고 고르기'))],
     actions: [{ label: '취소' }, {
       label: '추출하여 저장', kind: 'primary', icon: 'extract', run: async () => {
         const idx = parseRange(range.value, S.n);
@@ -698,25 +698,76 @@ export async function insertImage() {
   } catch (e) { err(e); }
 }
 
+const STAMP_KEY = 'pdfg.myStamps';
+const loadMyStamps = () => { try { const a = JSON.parse(localStorage.getItem(STAMP_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+const saveMyStamps = a => { try { localStorage.setItem(STAMP_KEY, JSON.stringify(a.slice(0, 40))); } catch { /* 저장 불가 환경 */ } };
+// 스탬프 그림 한 장 만들기. s = { text, color, frame: 'round'|'box'|'double'|'fill'|'none', bold, tilt }
+function makeStampCanvas(s) {
+  const txt = (s.text || '').trim() || ' ', col = s.color || '#e1251b';
+  const fam = '"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif', font = `${s.bold === false ? 500 : 800} 64px ${fam}`;
+  const lines = txt.split('\n'), mc = h('canvas').getContext('2d'); mc.font = font;
+  const tw = Math.max(...lines.map(l => Math.ceil(mc.measureText(l || ' ').width)));
+  const padX = s.frame === 'none' ? 12 : 30, lh = 78, w = tw + padX * 2, hh = lines.length * lh + (s.frame === 'none' ? 24 : 40);
+  const tilt = (s.tilt || 0) * Math.PI / 180;
+  const extW = Math.abs(Math.cos(tilt)) * w + Math.abs(Math.sin(tilt)) * hh, extH = Math.abs(Math.sin(tilt)) * w + Math.abs(Math.cos(tilt)) * hh;
+  const cv = h('canvas'); cv.width = Math.ceil(extW) + 8; cv.height = Math.ceil(extH) + 8;
+  const c = cv.getContext('2d'); c.translate(cv.width / 2, cv.height / 2); c.rotate(tilt); c.translate(-w / 2, -hh / 2);
+  c.strokeStyle = col; c.lineWidth = 8;
+  const rr = (x, y, ww, h2, r) => { c.beginPath(); if (c.roundRect) c.roundRect(x, y, ww, h2, r); else c.rect(x, y, ww, h2); };
+  if (s.frame === 'fill') { c.fillStyle = col; rr(0, 0, w, hh, 16); c.fill(); }
+  else if (s.frame === 'round') { rr(4, 4, w - 8, hh - 8, Math.min(40, hh / 2)); c.stroke(); }
+  else if (s.frame === 'box') { rr(4, 4, w - 8, hh - 8, 4); c.stroke(); }
+  else if (s.frame === 'double') { rr(4, 4, w - 8, hh - 8, 10); c.stroke(); c.lineWidth = 3; rr(16, 16, w - 32, hh - 32, 4); c.stroke(); }
+  c.font = font; c.textBaseline = 'middle'; c.textAlign = 'center'; c.fillStyle = s.frame === 'fill' ? '#ffffff' : col;
+  lines.forEach((l, i) => c.fillText(l, w / 2, hh / 2 + (i - (lines.length - 1) / 2) * lh + 3));
+  return cv;
+}
 export async function stampDialog() {
   if (!await needDoc()) return;
   const presets = [['승인됨', '#1f9d55'], ['반려', '#e1251b'], ['초안', '#1473e6'], ['기밀', '#e1251b'], ['검토 필요', '#f59e0b'], ['완료', '#1f9d55'], ['확인함', '#7c3aed'], ['사본', '#555555']];
-  const make = (txt, col) => {
-    const cv = h('canvas'), c = cv.getContext('2d');
-    c.font = '700 64px "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif';
-    const w = Math.ceil(c.measureText(txt).width) + 56; cv.width = w; cv.height = 112;
-    c.font = '700 64px "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif';
-    c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 8; c.beginPath(); c.roundRect(6, 6, w - 12, 100, 14); c.stroke();
-    c.textBaseline = 'middle'; c.textAlign = 'center'; c.fillText(txt, w / 2, 60);
-    return cv;
-  };
   const date = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\s/g, '');
-  const all = [...presets, [date, '#333333']];
-  const m = modal({
-    title: '스탬프', body: [h('p', { class: 'muted' }, '누르면 문서에 바로 찍힙니다. 끌어서 위치·크기를 조절하세요.'),
-      h('div', { class: 'stamps' }, all.map(([t, c]) => { const cv = make(t, c); const b = h('button', { class: 'stamp', onclick: () => { m.close(); V.addImage(cv.toDataURL('image/png'), cv.width, cv.height, { width: 130 }); } }); b.append(cv); return b; }))],
-    actions: [{ label: '닫기' }],
+  const COLORS = ['#e1251b', '#f59e0b', '#1f9d55', '#1473e6', '#7c3aed', '#333333', '#000000'];
+  const place = (cv, wd = 130) => V.addImage(cv.toDataURL('image/png'), cv.width, cv.height, { width: wd });
+  const st = { text: '', color: '#e1251b', frame: 'round', bold: true, tilt: 0 };
+  let m;
+  const stampBtn = (s, onDel) => {
+    const cv = makeStampCanvas(s), b = h('button', { class: 'stamp', title: '누르면 문서에 찍힙니다', onclick: () => { m.close(); place(cv); } }, cv);
+    if (!onDel) return b;
+    return h('span', { class: 'stamp-wrap' }, b, h('button', { class: 'stamp-del', title: '이 스탬프 지우기', 'aria-label': '삭제', onclick: onDel }, '×'));
+  };
+  const preview = h('div', { class: 'stamp-prev' });
+  const textEl = h('textarea', { class: 'inp txt', rows: 2, placeholder: '스탬프에 넣을 글자 (줄바꿈 가능)', style: { minHeight: '56px' }, oninput: () => { st.text = textEl.value; refresh(); } });
+  const colorPick = h('input', { type: 'color', value: st.color, 'aria-label': '색 직접 고르기', oninput: e => { st.color = e.target.value; refresh(); } });
+  const swatch = h('div', { class: 'stamp-sw' }, COLORS.map(c => h('button', { class: 'sw', style: { background: c }, 'aria-label': c, onclick: () => { st.color = c; colorPick.value = c; refresh(); } })), colorPick);
+  const frameSel = h('select', { class: 'inp', onchange: e => { st.frame = e.target.value; refresh(); } }, [['round', '둥근 테두리'], ['box', '사각 테두리'], ['double', '이중 테두리'], ['fill', '색 채움'], ['none', '테두리 없음']].map(([v, t]) => h('option', { value: v }, t)));
+  const boldCk = h('input', { type: 'checkbox', checked: true, onchange: e => { st.bold = e.target.checked; refresh(); } });
+  const tiltEl = h('input', { type: 'range', min: -30, max: 30, value: 0, step: 1, oninput: e => { st.tilt = +e.target.value; refresh(); } });
+  const myBox = h('div', { class: 'stamps' });
+  const showMine = () => {
+    const mine = loadMyStamps();
+    myBox.replaceChildren(...(mine.length ? mine.map((s, i) => stampBtn(s, () => { const a = loadMyStamps(); a.splice(i, 1); saveMyStamps(a); showMine(); })) : [h('span', { class: 'muted small' }, '아직 없습니다. 위에서 만든 스탬프를 「내 스탬프로 저장」하면 여기에 남습니다')]));
+  };
+  function refresh() {
+    const ok = st.text.trim().length > 0;
+    preview.replaceChildren(ok ? makeStampCanvas(st) : h('span', { class: 'muted small' }, '글자를 입력하면 여기에 미리 보입니다'));
+    if (m) { m.buttons['찍기'].disabled = !ok; m.buttons['내 스탬프로 저장'].disabled = !ok; }
+  }
+  m = modal({
+    title: '스탬프', wide: true,
+    body: [
+      h('h3', { class: 'sec' }, '기본 스탬프'), h('p', { class: 'muted small' }, '누르면 문서에 바로 찍힙니다. 끌어서 위치·크기를 조절하세요.'),
+      h('div', { class: 'stamps' }, [...presets.map(([t, c]) => stampBtn({ text: t, color: c, frame: 'round', bold: true })), stampBtn({ text: date, color: '#333333', frame: 'round', bold: true })]),
+      h('h3', { class: 'sec' }, '직접 만들기'),
+      textEl,
+      h('div', { class: 'row-opts' }, h('label', {}, '색 ', swatch), h('label', {}, '모양 ', frameSel), h('label', { class: 'ck' }, boldCk, ' 굵게'), h('label', {}, '기울기 ', tiltEl)),
+      preview,
+      h('h3', { class: 'sec' }, '내 스탬프'), myBox,
+    ],
+    actions: [{ label: '닫기' },
+      { label: '내 스탬프로 저장', keep: true, run: () => { if (!st.text.trim()) return; const a = loadMyStamps(); a.unshift({ ...st, text: st.text.trim() }); saveMyStamps(a); showMine(); toast('내 스탬프에 저장했습니다', 'ok'); } },
+      { label: '찍기', kind: 'primary', run: () => { if (!st.text.trim()) return false; place(makeStampCanvas(st)); toast('문서에 찍었습니다. 끌어서 위치·크기를 조절하세요', 'ok'); } }],
   });
+  showMine(); refresh(); setTimeout(() => textEl.focus(), 50);
 }
 
 // ======================== 도구 목록 (홈 카드 · 오른쪽 패널 공용) ========================

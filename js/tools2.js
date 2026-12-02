@@ -1,5 +1,5 @@
 // 추가 기능 대화상자: 머리글·쪽번호 · 자르기 · 나누기 · 속성 · 이미지 추출 · 만들기 · 양식 · 교정 · 서명/주석 요청 · 인쇄 · 소리내어 읽기 (© 2026 GLORY KIM)
-import { S, h, icon, toast, busy, modal, download, pickFiles, readBytes, baseName, fmtSize } from './state.js';
+import { S, h, icon, toast, busy, modal, closeTopModal, download, pickFiles, readBytes, baseName, fmtSize } from './state.js';
 import * as core from './pdfcore.js';
 import * as c2 from './core2.js';
 import * as D from './doc.js';
@@ -515,7 +515,7 @@ function sendDialog(kind) {
   const to = inp({ type: 'email', placeholder: '받는 사람 이메일 (선택)' });
   const note = h('textarea', { class: 'inp txt', style: { minHeight: '110px' } }, msg);
   const steps = h('ol', { class: 'steps' },
-    h('li', {}, h('b', {}, sign ? '서명할 자리 표시' : '검토할 문서 준비'), h('div', { class: 'btnrow' }, sign ? h('button', { class: 'btn small', onclick: async () => { if (!await needDoc()) return; document.querySelector('.m-wrap')?.remove(); S.style.fieldKind = 'sign'; V.setTool('field'); } }, '서명란 그리기') : h('button', { class: 'btn small', onclick: async () => { if (!await needDoc()) return; document.querySelector('.m-wrap')?.remove(); V.setTool('note'); } }, '메모로 요청 사항 적기'))),
+    h('li', {}, h('b', {}, sign ? '서명할 자리 표시' : '검토할 문서 준비'), h('div', { class: 'btnrow' }, sign ? h('button', { class: 'btn small', onclick: async () => { if (!await needDoc()) return; closeTopModal(); S.style.fieldKind = 'sign'; V.setTool('field'); } }, '서명란 그리기') : h('button', { class: 'btn small', onclick: async () => { if (!await needDoc()) return; closeTopModal(); V.setTool('note'); } }, '메모로 요청 사항 적기'))),
     h('li', {}, h('b', {}, '안내 문구 확인 후 보내기'), to, note));
   modal({
     title, wide: true,

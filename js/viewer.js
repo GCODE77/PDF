@@ -595,7 +595,9 @@ function styleObj(el, o) {
     if (o.type === 'redact') mosaicPreview(el, o);
     if (o.type === 'highlight' && o.ls === 'underline') st.boxShadow = `inset 0 -${Math.max(1, 1.4 * k)}px 0 ${o.color}`;
     if (o.type === 'highlight' && o.ls === 'strike') st.background = `linear-gradient(to bottom, transparent 47%, ${o.color} 47%, ${o.color} 53%, transparent 53%)`;
-    if (o.type === 'field') { st.border = '1.5px dashed #5258e4'; st.background = 'rgba(82,88,228,.10)'; el.dataset.label = (FIELD_LABEL[o.kind] || '칸') + ' · ' + (o.name || ''); }
+    if (o.type === 'field') { st.border = '1.5px dashed #5258e4'; st.background = 'rgba(82,88,228,.10)'; el.dataset.label = (FIELD_LABEL[o.kind] || '칸') + ' · ' + (o.name || '');
+      let fv = el.querySelector(':scope > .fval'); if (!fv) { fv = h('span', { class: 'fval' }); el.prepend(fv); }
+      fv.textContent = o.kind === 'text' ? (o.value || '') : ''; fv.style.fontSize = Math.max(8, Math.min(16, o.h * k * 0.5)) + 'px'; }
     if (o.type === 'shape') {
       const sw = o.sw || 2, w = Math.max(1, o.w), hh = Math.max(1, o.h);
       let inner = '';
@@ -622,13 +624,32 @@ function bindObj(el, o, pi) {
     if (el.isContentEditable) return;
     if (e.target.classList.contains('rot')) { startRotate(e, el, o); return; }
     if (e.target.classList.contains('hd')) { startResize(e, el, o, e.target.dataset.c); return; }
-    if (S.tool !== 'select') return;
+    if (S.tool !== 'select' && !(S.tool === 'field' && o.type === 'field')) return;
     e.stopPropagation();
     const wasSel = S.selected?.id === o.id;
     select(o.id, pi);
     startDrag(e, el, o, wasSel);
   });
   if (o.type === 'text') el.addEventListener('dblclick', () => editText(el, o));
+  if (o.type === 'field') el.addEventListener('dblclick', e => { if (!e.target.classList.contains('hd') && !e.target.classList.contains('finp')) editField(el, o); });
+}
+
+// 양식 칸 글자 편집: 텍스트 칸은 기본 입력값, 나머지는 칸 이름(서명란은 칸에 인쇄되는 글자)
+function editField(el, o) {
+  if (el.querySelector(':scope > .finp')) return;
+  const key = o.kind === 'text' ? 'value' : 'name';
+  const inp = h('input', { class: 'finp', value: o[key] || '', placeholder: key === 'value' ? '칸에 미리 적을 글자 (비워도 됨)' : '칸 이름' });
+  const done = save => {
+    if (!inp.isConnected) return;
+    const v = inp.value; inp.remove();
+    if (save && v !== (o[key] || '')) { D.snap(); o[key] = v; S.dirty = true; }
+    styleObj(el, o); updateBar();
+  };
+  inp.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Enter') done(true); else if (ev.key === 'Escape') done(false); });
+  inp.addEventListener('pointerdown', ev => ev.stopPropagation());
+  inp.addEventListener('dblclick', ev => ev.stopPropagation());
+  inp.addEventListener('blur', () => done(true));
+  el.append(inp); select(o.id, +el.dataset.page); inp.focus(); inp.select();
 }
 
 function startDrag(e, el, o, wasSel) {
@@ -648,6 +669,7 @@ function startDrag(e, el, o, wasSel) {
   const up = () => {
     el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up);
     if (!moved && wasSel && o.type === 'text') editText(el, o);
+    else if (!moved && wasSel && o.type === 'field') editField(el, o);
   };
   el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
 }
@@ -984,7 +1006,7 @@ const HINTS = {
   strike: '취소선을 그을 글자를 드래그해서 선택하세요',
   shape: '문서 위에서 드래그해 그립니다 (사각형·원·선·화살표)',
   redact: '지울 영역(개인정보 등)을 드래그해 표시하세요. 표시 후 「교정 적용」을 눌러야 영구 삭제됩니다',
-  field: '입력칸이 들어갈 자리를 드래그하세요. 칸 종류는 「양식 만들기」에서 바꿀 수 있습니다',
+  field: '입력칸이 들어갈 자리를 드래그하세요. 그린 칸을 두 번 누르면 글자를 고칠 수 있습니다',
   edittext: '고칠 글자를 누르세요. Enter로 확정하면 글꼴·크기·색·밑줄을 바꾸는 막대가 나타납니다 (Esc 취소 · 모두 지우면 삭제)',
 };
 
@@ -1067,6 +1089,7 @@ function updateBar() {
       parts.push(h('button', { class: 'btn small primary', onclick: () => import('./tools2.js').then(m => m.redactApplyDialog()) }, '교정 적용 (영구 삭제)'));
     } else if (o.type === 'field') {
       parts.push(h('select', { class: 'inp small', 'aria-label': '칸 종류', onchange: e => live(v => { o.kind = v; S.style.fieldKind = v; })(e.target.value) }, ...Object.entries(FIELD_LABEL).map(([k, t]) => h('option', { value: k, selected: k === o.kind }, t))));
+      if (o.kind === 'text') parts.push(h('input', { class: 'inp small', value: o.value || '', placeholder: '미리 적을 글자', 'aria-label': '기본 입력값', onchange: e => live(v => { o.value = v; })(e.target.value) }));
       parts.push(h('input', { class: 'inp small', value: o.name || '', placeholder: '칸 이름', 'aria-label': '칸 이름', onchange: e => live(v => { o.name = v; })(e.target.value) }));
       if (o.kind === 'drop') parts.push(h('input', { class: 'inp small', value: o.options || '', placeholder: '항목: 예, 아니오', 'aria-label': '목록 항목', onchange: e => live(v => { o.options = v; })(e.target.value) }));
     } else if (o.type === 'shape') {

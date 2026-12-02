@@ -167,6 +167,8 @@ export const sleep = ms => new Promise(r => setTimeout(r, ms));
 // ---------- 모달 ----------
 let modalCount = 0;
 const modalStack = [];
+// 가장 위 창을 올바르게 닫는다(DOM만 지우면 투명 막이 남아 클릭이 막힌다)
+export function closeTopModal() { const t = modalStack[modalStack.length - 1]; if (t) t.close(); }
 export function modal({ title, body, actions = [], wide = false, onClose }) {
   const root = $('#modal-root');
   let closed = false;

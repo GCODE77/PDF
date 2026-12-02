@@ -100,31 +100,60 @@ else {
   const log = msg => { try { fs.appendFileSync(logFile(), new Date().toISOString() + ' ' + msg + '\n'); } catch { /* 기록 실패는 무시 */ } };
   // 오래된 임시 설치 파일 정리
   const cleanOld = () => { try { for (const n of fs.readdirSync(os.tmpdir())) if (n.startsWith('pdfg-update-')) { const p = path.join(os.tmpdir(), n); if (Date.now() - fs.statSync(p).mtimeMs > 864e5) fs.rmSync(p, { recursive: true, force: true }); } } catch { /* 무시 */ } };
-  async function download(url, e, file) {
+  // 내려받기: 방식을 바꿔 가며 시도한다(Chromium fetch → Chromium request → Node https(HTTP/1.1) → curl.exe).
+  // 회사망·프록시·HTTP2 오류로 한 방식이 막혀도 다른 방식은 되는 경우가 많다.
+  const toFile = (stream, file, total, e) => new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(file); let got = 0;
+    out.on('error', reject); out.on('close', () => resolve(got));
+    stream.on('data', c => { got += c.length; if (!out.write(c)) { stream.pause(); out.once('drain', () => stream.resume()); } if (total) e.sender.send('update-progress', got / total); });
+    stream.on('end', () => out.end());
+    stream.on('error', err => { out.destroy(); reject(err); });
+    stream.on('aborted', () => { out.destroy(); reject(new Error('연결이 끊겼습니다')); });
+  });
+  const dlFetch = async (url, e, file) => {
     const res = await net.fetch(url);
     if (!res.ok) throw new Error('서버가 파일을 주지 않았습니다 (HTTP ' + res.status + ')');
     const total = +res.headers.get('content-length') || 0;
-    const out = fs.createWriteStream(file);
-    const reader = res.body.getReader();
-    let got = 0;
-    await new Promise((resolve, reject) => {
-      out.on('error', reject);
-      out.on('close', resolve);          // 'finish'가 아니라 파일 핸들이 완전히 닫힌 뒤(close)에 이어간다
-      (async () => {
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!out.write(value)) await new Promise(r => out.once('drain', r));
-            got += value.length;
-            if (total) e.sender.send('update-progress', got / total);
-          }
-          out.end();
-        } catch (err) { out.destroy(); reject(err); }
-      })();
+    const { Readable } = require('stream');
+    return { got: await toFile(Readable.fromWeb(res.body), file, total, e), total };
+  };
+  const dlRequest = (url, e, file) => new Promise((resolve, reject) => {
+    const rq = net.request({ url, redirect: 'follow', useSessionCookies: false });
+    rq.on('response', r => {
+      if (r.statusCode !== 200) { rq.abort(); return reject(new Error('서버가 파일을 주지 않았습니다 (HTTP ' + r.statusCode + ')')); }
+      const total = +r.headers['content-length'] || 0;
+      toFile(r, file, total, e).then(got => resolve({ got, total }), reject);
     });
-    if (total && got !== total) throw new Error('내려받은 파일이 완전하지 않습니다 (' + got + '/' + total + ')');
-    return got;
+    rq.on('error', reject); rq.end();
+  });
+  const dlHttps = (url, e, file) => new Promise((resolve, reject) => {
+    const https = require('https');
+    const go = (u, n) => https.get(u, { headers: { 'User-Agent': 'PDF-Gongjakso-Updater' } }, r => {
+      if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && n < 6) { r.resume(); return go(new URL(r.headers.location, u).href, n + 1); }
+      if (r.statusCode !== 200) { r.resume(); return reject(new Error('서버가 파일을 주지 않았습니다 (HTTP ' + r.statusCode + ')')); }
+      const total = +r.headers['content-length'] || 0;
+      toFile(r, file, total, e).then(got => resolve({ got, total }), reject);
+    }).on('error', reject);
+    go(url, 0);
+  });
+  const dlCurl = (url, e, file) => new Promise((resolve, reject) => {
+    const exe = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'curl.exe');
+    if (!fs.existsSync(exe)) return reject(new Error('curl 없음'));
+    const c = spawn(exe, ['-L', '-f', '-sS', '--retry', '2', '-o', file, url], { windowsHide: true });
+    let msg = ''; c.stderr.on('data', d => { msg += d; });
+    const t = setInterval(() => { try { e.sender.send('update-progress', Math.min(0.99, fs.statSync(file).size / 114e6)); } catch { /* 아직 없음 */ } }, 500);
+    c.on('error', err => { clearInterval(t); reject(err); });
+    c.on('close', code => { clearInterval(t); code === 0 ? resolve({ got: fs.statSync(file).size, total: 0 }) : reject(new Error('curl 실패 ' + code + ' ' + msg.trim().slice(0, 120))); });
+  });
+  const DL_MODES = [['fetch', dlFetch], ['request', dlRequest], ['https', dlHttps], ['curl', dlCurl]];
+  async function download(url, e, file, mode = 0) {
+    const [name, fn] = DL_MODES[mode % DL_MODES.length];
+    try { fs.rmSync(file, { force: true }); } catch { /* 무시 */ }
+    let r;
+    try { r = await fn(url, e, file); } catch (err) { throw new Error('[' + name + '] ' + (err.message || err)); }
+    if (r.total && r.got !== r.total) throw new Error('[' + name + '] 내려받은 파일이 완전하지 않습니다 (' + r.got + '/' + r.total + ')');
+    log('downloaded via ' + name + ' ' + r.got + ' bytes');
+    return r.got;
   }
   // 설치 파일 실행: 직접 실행 → 셸 실행 → cmd start 순서로 시도 (잠김은 기다렸다 재시도)
   async function launch(file) {
@@ -164,9 +193,9 @@ else {
       file = path.join(dir, 'PDF-Gongjakso-Setup.exe');
       log('start v=' + app.getVersion() + ' url=' + url);
       let got = 0, lastErr = null;
-      for (let t = 1; t <= 3; t++) {                               // 네트워크가 흔들리면 최대 3번
-        try { got = await download(url, e, file); lastErr = null; break; }
-        catch (err) { lastErr = err; log('download try ' + t + ' failed: ' + (err.message || err)); await wait(1500 * t); }
+      for (let t = 1; t <= 8; t++) {                               // 방식을 바꿔 가며 최대 8번
+        try { got = await download(url, e, file, t - 1); lastErr = null; break; }
+        catch (err) { lastErr = err; log('download try ' + t + ' failed: ' + (err.message || err)); await wait(800 * Math.min(t, 3)); }
       }
       if (lastErr) throw new Error('내려받지 못했습니다: ' + String(lastErr.message || lastErr).replace(/^net::/, ''));
       // 회사 보안 장치가 안내 페이지로 바꿔치기한 경우를 걸러낸다

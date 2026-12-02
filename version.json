@@ -1,5 +1,5 @@
 {
- "version": "2.0.1",
- "notes": "스탬프 직접 만들기(글자·색·모양, 내 스탬프 저장), 양식 칸 글자 편집, 메모 붙이기가 안 되던 문제 수정",
+ "version": "2.0.2",
+ "notes": "자동 업데이트 내려받기 오류(HTTP 400 등) 보강: 방식을 바꿔 가며 다시 시도. 스탬프 직접 만들기, 양식 칸 글자 편집, 메모 붙이기 수정 포함",
  "setup": "https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso-Setup.exe"
 }

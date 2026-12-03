@@ -37,6 +37,6 @@ PDF 공작소는 PDF 문서를 한 곳에서 편하게 다루는 앱입니다. �
 - 뉴스·코로나 앱 여부: 아니요
 
 ## 이미지 규격
-- 앱 아이콘: icons/icon-512.png (512x512, PNG)
+- 앱 아이콘: android-app/play/play-icon-512.png (512x512, PNG, 모서리를 깎지 않은 정사각형)
 - 홍보 그림: feature-graphic-1024x500.png (1024x500)
-- 스크린샷: 휴대전화용 2~8장, 변 길이 320~3840px, 긴 변이 짧은 변의 2배 이하. 가상 데이터만 사용
+- 스크린샷: android-app/play/screenshots/01~06 (1080x2160, 가상 데이터만). 다시 만들려면 개발 서버를 켜고 node android-app/play/make_screenshots.mjs

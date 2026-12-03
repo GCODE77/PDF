@@ -597,7 +597,7 @@ function styleObj(el, o) {
     if (o.type === 'highlight' && o.ls === 'strike') st.background = `linear-gradient(to bottom, transparent 47%, ${o.color} 47%, ${o.color} 53%, transparent 53%)`;
     if (o.type === 'field') { st.border = '1.5px dashed #5258e4'; st.background = 'rgba(82,88,228,.10)'; el.dataset.label = (FIELD_LABEL[o.kind] || '칸') + ' · ' + (o.name || '');
       let fv = el.querySelector(':scope > .fval'); if (!fv) { fv = h('span', { class: 'fval' }); el.prepend(fv); }
-      fv.textContent = o.kind === 'text' ? (o.value || '') : ''; fv.style.fontSize = Math.max(8, Math.min(16, o.h * k * 0.5)) + 'px'; }
+      fv.textContent = o.kind === 'text' ? (o.value || '') : ''; el.classList.toggle('hasval', !!fv.textContent); fv.style.fontSize = Math.max(8, Math.min(16, o.h * k * 0.5)) + 'px'; }
     if (o.type === 'shape') {
       const sw = o.sw || 2, w = Math.max(1, o.w), hh = Math.max(1, o.h);
       let inner = '';

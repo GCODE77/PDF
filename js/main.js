@@ -454,7 +454,8 @@ const SETUP_URL = 'https://github.com/GCODE77/PDF/releases/latest/download/PDF-G
 const APK_URL = 'https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso.apk';
 const APK_READY = true; // APK 를 릴리스에 올린 뒤 true 로 바꾼다(false 면 설치 창의 APK 버튼이 비활성화되고 준비 중 문구가 보인다)
 const isDesktopApp = /Electron/.test(navigator.userAgent);
-const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone || isDesktopApp;
+const isNativeApp = !!window.Capacitor?.isNativePlatform?.();   // 안드로이드 앱(스토어판 포함): 설치 안내·APK 링크를 보이지 않는다
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone || isDesktopApp || isNativeApp;
 let deferredInstall = null;
 $('#instIc').innerHTML = icon('save'); $('#heroInstIc').innerHTML = icon('save');
 const showInstall = () => { const on = !standalone; $('#heroInstall').hidden = !on; $('#btnInstall').hidden = !on; };
@@ -473,6 +474,7 @@ function detectInstallEnv() {
   return { kind, desktopApp, iosSafari: ios && !iosOther, installed };
 }
 async function installApp() {
+  if (isNativeApp) { toast('이미 앱으로 설치되어 있습니다'); return; }
   const env = detectInstallEnv();
   const webInstall = async () => { const d = deferredInstall; if (!d) return; deferredInstall = null; d.prompt(); await d.userChoice; };
   const li = (b, t) => h('li', {}, h('b', {}, b + ' '), t);

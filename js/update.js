@@ -64,8 +64,8 @@ function showBar(v) {
 }
 
 export async function checkUpdate({ manual = false } = {}) {
-  // 안드로이드 앱(APK)은 웹 파일이 앱 안에 들어 있어 웹/Windows 방식으로 갱신하지 않는다 (새 APK 파일을 받아 설치)
-  if (window.Capacitor?.isNativePlatform?.()) { if (manual) toast('안드로이드 앱은 새 설치 파일(APK)을 받아 설치하면 업데이트됩니다'); return; }
+  // 안드로이드 앱(APK)은 웹 파일이 앱 안에 들어 있어 웹/Windows 방식으로 갱신하지 않는다 (스토어 또는 새 앱 파일로 갱신하며, 앱 안에서 직접 내려받아 설치하지 않는다)
+  if (window.Capacitor?.isNativePlatform?.()) { if (manual) toast('안드로이드 앱의 새 버전은 앱 스토어에서 업데이트해 주세요'); return; }
   try {
     const r = await fetch(REMOTE + '?t=' + Date.now(), { cache: 'no-store' });
     const v = await r.json();

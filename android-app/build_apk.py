@@ -14,7 +14,7 @@ WEB = HERE.parent
 APP_ID = 'io.github.gcode77.pdfgongjakso'
 APP_NAME = 'PDF 공작소'
 MIN_SDK = 24            # Capacitor 7 기본은 23, 하나 올려 둔다
-TARGET_SDK = 35         # 설치된 platforms android-35 에 맞춤 (compileSdk 도 35)
+TARGET_SDK = 36         # Google Play 신규 앱·업데이트는 2026-08-31부터 API 36 이상 필요(설치된 platforms android-36, compileSdk 도 36)
 SIGN_DIR = Path.home() / 'Documents' / 'PDFGongjakso_signing'
 KEYSTORE = SIGN_DIR / 'pdfgongjakso-release.p12'
 PROPS = SIGN_DIR / 'signing.properties'
@@ -212,7 +212,7 @@ def main():
     (work / 'android' / 'local.properties').write_text('sdk.dir=' + sdk.replace('\\', '/') + '\n', encoding='ascii')
     env = dict(os.environ, PDFG_SIGNING_PROPS=str(PROPS))
     gradlew = str(work / 'android' / ('gradlew.bat' if IS_WIN else 'gradlew'))
-    run([gradlew, '--no-daemon', '--console=plain', 'assembleRelease'], work / 'android', env=env)
+    run([gradlew, '--no-daemon', '--console=plain', 'assembleRelease', 'bundleRelease'], work / 'android', env=env)
     apk = work / 'android' / 'app' / 'build' / 'outputs' / 'apk' / 'release' / 'app-release.apk'
     if not apk.exists():
         cands = list((work / 'android' / 'app' / 'build' / 'outputs' / 'apk' / 'release').glob('*.apk'))
@@ -222,6 +222,11 @@ def main():
     out = dist / 'PDF-Gongjakso.apk'
     shutil.copy2(apk, out)
     print('완료:', out, '(%.1f MB)' % (out.stat().st_size / 1048576))
+    aab = work / 'android' / 'app' / 'build' / 'outputs' / 'bundle' / 'release' / 'app-release.aab'   # Google Play 업로드용
+    if not aab.exists(): sys.exit('AAB 를 찾지 못했습니다: ' + str(aab))
+    out2 = dist / 'PDF-Gongjakso.aab'
+    shutil.copy2(aab, out2)
+    print('완료:', out2, '(%.1f MB)' % (out2.stat().st_size / 1048576))
 
 
 if __name__ == '__main__':

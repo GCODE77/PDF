@@ -144,10 +144,10 @@ body.dragging::after{content:"여기에 놓으면 열립니다";position:fixed;i
 .hlLayer i{position:absolute;background:#ffe14d99;mix-blend-mode:multiply;border-radius:2px}
 .hlLayer i.cur{background:#ff9a3ccc;outline:2px solid #ff7a00}
 .ovl{position:absolute;inset:0;z-index:3;pointer-events:none}
-.tool-text .ovl,.tool-note .ovl,.tool-pen .ovl,.tool-whiteout .ovl{pointer-events:auto;cursor:crosshair;touch-action:none}
+.tool-text .ovl,.tool-note .ovl,.tool-pen .ovl,.tool-whiteout .ovl,.tool-marquee .ovl{pointer-events:auto;cursor:crosshair;touch-action:none}
 .tool-pen .ovl{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M3 21l1-4L17 4a2 2 0 0 1 3 3L7 20z' fill='%23e1251b'/%3E%3C/svg%3E") 3 21,crosshair}
-.tool-text .obj,.tool-note .obj,.tool-pen .obj,.tool-whiteout .obj{pointer-events:none}
-.tool-text .textLayer,.tool-note .textLayer,.tool-pen .textLayer,.tool-whiteout .textLayer{pointer-events:none}
+.tool-text .obj,.tool-note .obj,.tool-pen .obj,.tool-whiteout .obj,.tool-marquee .obj{pointer-events:none}
+.tool-text .textLayer,.tool-note .textLayer,.tool-pen .textLayer,.tool-whiteout .textLayer,.tool-marquee .textLayer{pointer-events:none}
 .draw{position:absolute;left:0;top:0;pointer-events:none}
 .obj{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;cursor:move}
 .obj.sel{outline:2px solid var(--blue);outline-offset:1px}
@@ -446,7 +446,10 @@ kbd{background:#f1f3f6;border:1px solid #cfd3d9;border-radius:6px;padding:2px 8p
 @media (max-width:560px){.seg-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .editLayer{position:absolute;inset:0;z-index:4;pointer-events:none}
-.tool-edittext .editLayer{pointer-events:auto}
+.tool-edittext .editLayer{pointer-events:none}
+.tool-edittext .eline{pointer-events:auto}
+.tool-edittext .obj.otext{pointer-events:auto;cursor:text;outline:1px dashed rgba(20,115,230,.45)}
+.tool-edittext .obj.otext:hover{outline-color:#1473e6;background:rgba(20,115,230,.08)}
 .tool-edittext .ovl,.tool-edittext .textLayer{pointer-events:none}
 .eline{position:absolute;border:1px dashed rgba(20,115,230,.5);background:rgba(20,115,230,.05);cursor:text;border-radius:2px;box-sizing:border-box}
 .eline:hover{background:rgba(20,115,230,.18);border-color:#1473e6}
@@ -591,3 +594,10 @@ html.dark body{background:#14161a}
 .row-opts{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;margin-top:8px}
 .stamp-wrap{position:relative;display:inline-block}.stamp-del{position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:0;background:#e1251b;color:#fff;line-height:1;cursor:pointer}
 h3.sec{margin:14px 0 4px;font-size:14px}
+.eline.match{border:2px solid #f59e0b;background:rgba(245,158,11,.22)}
+.eline.match.cur{border-color:#e1251b;background:rgba(225,37,27,.18);box-shadow:0 0 0 3px #e1251b44}
+#objbar .sz{width:56px;text-align:center;padding:2px 4px}
+#objbar .stepper input.sz{-moz-appearance:textfield}
+
+.marq{position:absolute;box-sizing:border-box;border:2px dashed #1473e6;background:rgba(20,115,230,.10);pointer-events:none;z-index:6}
+.marq.draft{background:rgba(20,115,230,.06)}

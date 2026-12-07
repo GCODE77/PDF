@@ -1,5 +1,5 @@
 // 뷰어(페이지 표시 · 확대/축소) + 편집 개체(텍스트·메모·서명·이미지·형광펜·펜·가리기)
-import { S, $, $$, h, icon, emit, on, toast, uid, pickFiles, modal } from './state.js';
+import { S, $, $$, h, icon, emit, on, toast, uid, pickFiles, modal, busy } from './state.js';
 import { FS, LH, BASE, whiteToAlpha, pixelate, mosaicTile, MOSAIC_LEVELS, MOSAIC_NOTE } from './pdfcore.js';
 import { editableLines, sampleRegion } from './layout.js';
 import { allFonts, GROUP_ORDER, cssFamily, loadDisplay, isLoaded, hasBold, measure, baseOf, addUserFont } from './textfonts.js';
@@ -55,6 +55,7 @@ export async function initViewer() {
   initPinch();
   initHighlightSelection();
   addEventListener('keydown', onKey);
+  addEventListener('paste', onPaste);
   initBook();
   on('tool', updateBar);
   on('selection', updateBar);
@@ -104,10 +105,22 @@ function initBlankDragSelect() {
   });
 }
 
+function onPaste(e) {
+  if (!S.pdf || e.target.closest?.('input, textarea, select') || e.target.isContentEditable) return;
+  if (clip && !clip.stale) return;                              // 앱 안에서 복사한 것은 키 처리에서 붙여넣음
+  const dt = e.clipboardData; if (!dt) return;
+  e.preventDefault();
+  pasteSystem(dt).then(ok => { if (ok === false) toast('붙여넣을 그림이나 글자가 없습니다'); });
+}
+
 function onKey(e) {
   if (!S.pdf || e.target.closest('input, textarea, select') || e.target.isContentEditable) return;
-  if ((e.key === 'Delete' || e.key === 'Backspace') && S.selected) { e.preventDefault(); removeSelected(); }
-  else if (e.key === 'Escape') { deselect(); setTool('select'); }
+  const mod = e.ctrlKey || e.metaKey, kk = e.key.toLowerCase();
+  if (mod && (kk === 'c' || kk === 'x') && (S.tool === 'marquee' ? S.marq : S.selected)) { e.preventDefault(); (S.tool === 'marquee' ? copyRegion : copySelected)(kk === 'x'); }
+  else if (mod && kk === 'v' && clip && !clip.stale) { e.preventDefault(); pasteClip(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && S.tool === 'marquee' && S.marq) { e.preventDefault(); copyRegion(true, true); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && S.selected) { e.preventDefault(); removeSelected(); }
+  else if (e.key === 'Escape') { clearMarq(); deselect(); setTool('select'); }
 }
 
 // ======================== 페이지 구성 ========================
@@ -489,6 +502,9 @@ function drawLinks(i, page, vp, g) {
 // ======================== 도구 ========================
 const linkTabIdx = () => (S.tool === 'select' || S.tool === 'hand') ? '0' : '-1';   // 편집 도구 중에는 링크가 Tab 순서에 끼지 않게
 export function setTool(t) {
+  if (lineFmt) lineFmt.cancel?.();
+  if (t !== 'edittext') { S.sim = null; simPick = false; }
+  if (t !== 'marquee') clearMarq();
   S.tool = t;
   viewerEl.className = 'tool-' + t;
   viewerEl.querySelectorAll('.linkLayer .lk').forEach(el => el.setAttribute('tabindex', linkTabIdx()));
@@ -624,6 +640,13 @@ function bindObj(el, o, pi) {
     if (el.isContentEditable) return;
     if (e.target.classList.contains('rot')) { startRotate(e, el, o); return; }
     if (e.target.classList.contains('hd')) { startResize(e, el, o, e.target.dataset.c); return; }
+    if (S.tool === 'edittext' && o.type === 'text') {            // 본문 수정 중 이미 고친(또는 넣은) 글자를 다시 눌러 고친다
+      if (lineFmt) return;
+      e.preventDefault(); e.stopPropagation();
+      select(o.id, pi);
+      setTimeout(() => editText(el, o), 0);
+      return;
+    }
     if (S.tool !== 'select' && !(S.tool === 'field' && o.type === 'field')) return;
     e.stopPropagation();
     const wasSel = S.selected?.id === o.id;
@@ -808,6 +831,7 @@ function bindPage(p, i) {
       setTool('select');
       setTimeout(() => editText(el, o), 0);
     } else if (S.tool === 'pen') drawInk(e, i, ov);
+    else if (S.tool === 'marquee') drawMarq(e, i, ov);
     else if (['whiteout', 'redact', 'field', 'shape'].includes(S.tool)) drawRect(e, i, ov);
   });
 }
@@ -892,22 +916,37 @@ async function buildEditLayer(i) {
       if (done.includes(key)) continue;
       const el = h('div', { class: 'eline', title: '눌러서 수정' });
       Object.assign(el.style, { left: (ln.x - 1) * k + 'px', top: ln.top * k + 'px', width: (ln.w + 2) * k + 'px', height: ln.h * k + 'px' });
-      el.addEventListener('pointerdown', e => { e.stopPropagation(); if (el.classList.contains('editing')) return; e.preventDefault(); startLineEdit(i, ln, key, el, e); });
+      if (S.sim?.keys.has(i + ':' + key)) { el.classList.add('match'); if (S.sim.hits[S.sim.idx] && S.sim.hits[S.sim.idx].i === i && S.sim.hits[S.sim.idx].key === key) el.classList.add('cur'); }
+      el.addEventListener('pointerdown', e => { e.stopPropagation(); if (el.classList.contains('editing')) return; e.preventDefault(); if (simPick) { simPick = false; pickRef(i, ln); return; } startLineEdit(i, ln, key, el, e); });
       p.editEl.append(el);
     }
   } catch (e) { console.warn('편집 영역 만들기 실패', e); }
 }
+// ---------- 본문 수정 중 서식 막대 ----------
+let lineFmt = null, lineEl = null, simPick = false;
+function applyLineStyle(el, f, k) {
+  Object.assign(el.style, { fontFamily: cssFamily(f.font, f.bold), fontSize: f.size * k + 'px', color: f.color, fontWeight: f.bold ? 700 : 400, fontStyle: f.italic ? 'italic' : 'normal', textDecoration: [f.underline && 'underline', f.strike && 'line-through'].filter(Boolean).join(' ') || 'none' });
+}
+const fontKey = f => ((f?.family || f?.raw || '') + (f?.bold ? '|b' : '') + (f?.italic ? '|i' : '')).toLowerCase();
+function lineSample(i, ln) {
+  const p = info[i], cvk = p.canvas.width / p.w;
+  return p.canvas.width ? sampleRegion(p.canvas, (ln.x - 1) * cvk, ln.top * cvk, (ln.w + 2) * cvk, ln.h * cvk) : { bg: '#ffffff', ink: '#000000' };
+}
 function startLineEdit(i, ln, key, el, ev0) {
+  if (lineFmt) return;
   const p = info[i], k = scale();
-  const cvk = p.canvas.width / p.w;
-  const sm = p.canvas.width ? sampleRegion(p.canvas, (ln.x - 1) * cvk, ln.top * cvk, (ln.w + 2) * cvk, ln.h * cvk) : { bg: '#ffffff', ink: '#000000' };
+  const sm = lineSample(i, ln);
+  const fid0 = ln.font?.serif ? 'myeongjo' : 'noto';
+  const fmt = lineFmt = { type: 'text', font: fid0 === 'noto' ? undefined : fid0, size: Math.round(ln.size * 10) / 10, color: sm.ink, bold: !!ln.bold, italic: !!ln.italic, underline: false, strike: false, changed: false, ln, ref: { fk: fontKey(ln.font), fname: ln.font?.family || ln.font?.raw || '글꼴 정보 없음', size: ln.size, color: sm.ink } };
+  lineEl = el;
   el.classList.add('editing');
   el.contentEditable = 'plaintext-only';
   if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true';
   el.textContent = ln.text;
-  Object.assign(el.style, { fontSize: ln.size * k + 'px', lineHeight: ln.h * k + 'px', color: sm.ink, background: sm.bg, fontWeight: ln.bold ? 700 : 400, fontStyle: ln.italic ? 'italic' : 'normal', minWidth: (ln.w + 2) * k + 'px', width: 'auto' });
+  Object.assign(el.style, { lineHeight: ln.h * k + 'px', background: sm.bg, minWidth: (ln.w + 2) * k + 'px', width: 'auto' });
+  applyLineStyle(el, fmt, k);
   el.focus();
-  // 누른 자리에 커서(깜빡이는 세로선)를 놓는다. (예전에는 전체 선택이라 커서가 보이지 않았음) 전체 선택은 Ctrl+A
+  // 누른 자리에 커서(깜빡이는 세로선)를 놓는다. 전체 선택은 Ctrl+A
   const sel = getSelection(); sel.removeAllRanges();
   const r = document.createRange();
   let placed = false;
@@ -919,27 +958,107 @@ function startLineEdit(i, ln, key, el, ev0) {
   if (!placed) { r.selectNodeContents(el); r.collapse(false); }
   r.collapse(true);
   sel.addRange(r);
-  let cancelled = false, confirmed = false;
+  let cancelled = false, confirmed = false, done = false;
   const finish = async () => {
-    el.removeEventListener('blur', finish);
+    if (done) return; done = true;
+    document.removeEventListener('pointerdown', outside, true);
+    const f = fmt;
+    lineFmt = null; lineEl = null; updateBar();
     const txt = el.innerText.replace(/\s*[\r\n]+\s*/g, ' ').trim();
-    if (cancelled || (txt === ln.text.trim() && !confirmed)) { buildEditLayer(i); return; }
-    const fid = ln.font?.serif ? 'myeongjo' : 'noto';
-    try { await measure(fid, ln.bold); } catch { /* 기본 기준선 */ }
+    if (cancelled || (txt === ln.text.trim() && !confirmed && !f.changed)) { buildEditLayer(i); return; }
+    const fid = f.font || 'noto';
+    try { await loadDisplay(fid, f.bold); await measure(fid, f.bold); } catch { /* 기본 기준선 */ }
     D.snap();
     addObj(i, { id: uid(), type: 'whiteout', edit: true, src: key, x: ln.x - 1, y: ln.top, w: ln.w + 2, h: ln.h, by: ln.by, size: ln.size, color: sm.bg });
     let made = null;
-    if (txt) { made = { id: uid(), type: 'text', x: ln.x - 2, y: ln.by - 2 - baseOf(fid, ln.bold && hasBold(fid)) * ln.size, size: Math.round(ln.size * 10) / 10, color: sm.ink, bold: ln.bold, italic: ln.italic, font: fid === 'noto' ? undefined : fid, text: txt, bg: null, w: 20, h: 20 }; addObj(i, made); }
+    if (txt) { made = { id: uid(), type: 'text', x: ln.x - 2, y: ln.by - 2 - baseOf(fid, f.bold && hasBold(fid)) * f.size, size: f.size, color: f.color, bold: f.bold, italic: f.italic, underline: f.underline || undefined, strike: f.strike || undefined, font: f.font, text: txt, bg: null, w: 20, h: 20 }; addObj(i, made); }
     buildEditLayer(i);
     if (made) select(made.id, i);
     toast(txt ? '글자를 고쳤습니다. 저장하면 PDF에 반영됩니다' : '글자를 지웠습니다', 'ok');
   };
-  el.addEventListener('blur', finish);
+  // 서식 막대나 이 줄 밖을 누르면 확정한다(막대의 글꼴 목록 등을 눌러도 편집이 끝나지 않게 blur 대신 이 방식)
+  const outside = ev => {
+    if (el.contains(ev.target) || barEl.contains(ev.target)) return;
+    if (ev.target.closest?.('.eline')) { ev.stopPropagation(); ev.preventDefault(); }   // 다른 줄을 누르면 일단 이 줄만 확정
+    finish();
+  };
+  setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
+  fmt.confirm = () => { confirmed = true; finish(); };
+  fmt.cancel = () => { cancelled = true; finish(); };
   el.addEventListener('keydown', ev => {
-    if (ev.key === 'Enter') { ev.preventDefault(); confirmed = true; el.blur(); }
-    else if (ev.key === 'Escape') { cancelled = true; el.blur(); }
+    if (ev.key === 'Enter') { ev.preventDefault(); confirmed = true; finish(); }
+    else if (ev.key === 'Escape') { cancelled = true; finish(); }
     ev.stopPropagation();
   });
+  updateBar();
+}
+
+// ---------- 같은 글꼴·색·크기 찾기 ----------
+function colorDist(a, b) {
+  const q = c => [1, 3, 5].map(j => parseInt((c || '#000000').slice(j, j + 2), 16) || 0);
+  const [x, y] = [q(a), q(b)];
+  return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
+function pickRef(i, ln) { const sm = lineSample(i, ln); similarDialog({ fk: fontKey(ln.font), fname: ln.font?.family || ln.font?.raw || '글꼴 정보 없음', size: ln.size, color: sm.ink }); }
+function similarDialog(ref) {
+  const ck = (label, on_) => h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: on_ }), ' ' + label);
+  const cf = ck('같은 글꼴', true), cs = ck('같은 크기', false), cc = ck('같은 색', true);
+  const m = modal({
+    title: '같은 서식 찾기',
+    body: [h('p', { class: 'muted' }, '고른 글자와 같은 서식을 가진 글자를 문서 전체에서 찾아 표시합니다.'),
+      h('div', { class: 'row-opts' }, h('span', {}, '기준: ', h('b', {}, ref.fname), ` · ${Math.round(ref.size * 10) / 10}pt · `), h('span', { class: 'sw', style: { display: 'inline-block', width: '18px', height: '18px', borderRadius: '50%', verticalAlign: 'middle', background: ref.color, boxShadow: '0 0 0 1px #8888' } })),
+      h('div', { class: 'row-opts' }, cf, cs, cc)],
+    actions: [{ label: '닫기' }, { label: '찾기', kind: 'primary', run: async () => {
+      const crit = { font: cf.firstChild.checked, size: cs.firstChild.checked, color: cc.firstChild.checked };
+      if (!crit.font && !crit.size && !crit.color) { toast('찾을 조건을 하나 이상 고르세요', 'err'); return false; }
+      m.close(); await runSimilar(ref, crit); return false;
+    } }],
+  });
+}
+async function runSimilar(ref, crit) {
+  const bz = busy('같은 서식을 찾는 중…', { stoppable: true });
+  const hits = [];
+  try {
+    for (let i = 0; i < info.length; i++) {
+      if (bz.stopped) break;
+      bz.set?.(`같은 서식을 찾는 중… ${i + 1}/${info.length}장`);
+      const p = info[i], page = await S.pdf.getPage(i + 1);
+      const lines = p.lines || (p.lines = await editableLines(page, pdfjsLib));
+      const done = (S.overlays[i] || []).filter(o => o.type === 'whiteout' && o.edit).map(o => o.src);
+      let cv = null, ck = 1;
+      if (crit.color) {
+        if (p.rendered && p.canvas.width) { cv = p.canvas; ck = p.canvas.width / p.w; }
+        else { const vp = page.getViewport({ scale: 1.5 }); cv = h('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height); await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise; ck = 1.5; }
+      }
+      for (const ln of lines) {
+        const key = Math.round(ln.x) + ',' + Math.round(ln.by);
+        if (done.includes(key) || !ln.text.trim()) continue;
+        if (crit.font && fontKey(ln.font) !== ref.fk) continue;
+        if (crit.size && Math.abs(ln.size - ref.size) > 0.6) continue;
+        if (crit.color) { const ink = sampleRegion(cv, (ln.x - 1) * ck, ln.top * ck, (ln.w + 2) * ck, ln.h * ck).ink; if (colorDist(ink, ref.color) > 70) continue; }
+        hits.push({ i, key, top: ln.top });
+      }
+    }
+  } catch (e) { console.warn('같은 서식 찾기 실패', e); toast('찾는 중 오류가 났습니다', 'err'); }
+  finally { bz.close(); }
+  if (!hits.length) { S.sim = null; toast('같은 서식의 글자를 찾지 못했습니다'); info.forEach((_, i) => buildEditLayer(i)); updateBar(); return; }
+  S.sim = { hits, idx: 0, keys: new Set(hits.map(x => x.i + ':' + x.key)) };
+  info.forEach((_, i) => buildEditLayer(i));
+  simGo(0);
+  toast(`같은 서식 ${hits.length}곳을 찾았습니다`, 'ok');
+}
+function simGo(d) {
+  const s = S.sim; if (!s) return;
+  s.idx = (s.idx + d + s.hits.length) % s.hits.length;
+  const t = s.hits[s.idx];
+  viewerEl.scrollTop = Math.max(0, tops[t.i] + t.top * scale() - viewerEl.clientHeight / 3);
+  info.forEach((_, i) => buildEditLayer(i));
+  updateBar();
+}
+function simBar() {
+  const out = [h('button', { class: 'btn small', title: '글자 하나를 눌러 기준으로 삼아, 같은 글꼴·색·크기를 모두 찾습니다', onclick: () => { simPick = true; toast('기준이 될 글자를 눌러 주세요'); } }, '같은 서식 찾기')];
+  if (S.sim) out.push(h('span', { class: 'hint' }, `${S.sim.idx + 1} / ${S.sim.hits.length}`), h('button', { class: 'btn small', onclick: () => simGo(-1) }, '이전'), h('button', { class: 'btn small', onclick: () => simGo(1) }, '다음'), h('button', { class: 'btn small', onclick: () => { S.sim = null; info.forEach((_, i) => buildEditLayer(i)); updateBar(); } }, '표시 끄기'));
+  return out;
 }
 
 // ---------- 형광펜: 글자를 드래그해서 선택 ----------
@@ -994,6 +1113,136 @@ export function addImage(dataUrl, nw, nh, opts = {}) {
   S.dirty = true;
 }
 
+
+// ======================== 상자 선택 · 복사 · 잘라내기 · 붙여넣기 (그림판처럼) ========================
+let clip = null;          // { kind: 'obj', o, img } | { kind: 'img', dataUrl, nw, nh, w }
+addEventListener('blur', () => { if (clip) clip.stale = true; });          // 다른 프로그램에서 복사했을 수 있으니, 창을 떠났다 오면 시스템 클립보드를 우선한다
+const loadImg = src => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+function clearMarq() { if (S.marq) { S.marq = null; document.querySelectorAll('.marq').forEach(e => e.remove()); } }
+function drawMarq(e, i, ov) {
+  e.preventDefault();
+  clearMarq();
+  const k = scale(), r = ov.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const box = h('div', { class: 'marq draft', style: { left: sx + 'px', top: sy + 'px' } });
+  ov.append(box);
+  ov.setPointerCapture(e.pointerId);
+  const mv = ev => { const x = ev.clientX - r.left, y = ev.clientY - r.top; Object.assign(box.style, { left: Math.min(sx, x) + 'px', top: Math.min(sy, y) + 'px', width: Math.abs(x - sx) + 'px', height: Math.abs(y - sy) + 'px' }); };
+  const up = ev => {
+    ov.removeEventListener('pointermove', mv); ov.removeEventListener('pointerup', up); ov.removeEventListener('pointercancel', up);
+    const x = ev.clientX - r.left, y = ev.clientY - r.top, w = Math.abs(x - sx) / k, hh = Math.abs(y - sy) / k;
+    if (w < 4 || hh < 4) { box.remove(); return; }
+    box.classList.remove('draft');
+    S.marq = { page: i, x: Math.min(sx, x) / k, y: Math.min(sy, y) / k, w, h: hh };
+    updateBar();
+  };
+  ov.addEventListener('pointermove', mv); ov.addEventListener('pointerup', up); ov.addEventListener('pointercancel', up);
+}
+// 선택 상자 안을 그림으로 만든다: 원본 PDF 를 선명하게 다시 그린 뒤, 그 위에 넣은 흰색 가리개·이미지·글자를 얹는다
+async function captureRegion(i, m) {
+  const page = await S.pdf.getPage(i + 1);
+  const sc = Math.min(4, Math.max(2, 2400 / Math.max(m.w, m.h)));
+  const cv = h('canvas'); cv.width = Math.max(1, Math.round(m.w * sc)); cv.height = Math.max(1, Math.round(m.h * sc));
+  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: sc, offsetX: -m.x * sc, offsetY: -m.y * sc }) }).promise;
+  for (const o of S.overlays[i] || []) {
+    if (o.x + o.w < m.x || o.x > m.x + m.w || o.y + o.h < m.y || o.y > m.y + m.h) continue;
+    const X = (o.x - m.x) * sc, Y = (o.y - m.y) * sc;
+    try {
+      if (o.type === 'whiteout') { ctx.fillStyle = o.color; ctx.fillRect(X, Y, o.w * sc, o.h * sc); }
+      else if (o.type === 'image' && S.imgs[o.img]) { ctx.save(); ctx.globalAlpha = o.opacity ?? 1; ctx.translate(X + o.w * sc / 2, Y + o.h * sc / 2); ctx.rotate((o.rot || 0) * Math.PI / 180); ctx.drawImage(await loadImg(S.imgs[o.img]), -o.w * sc / 2, -o.h * sc / 2, o.w * sc, o.h * sc); ctx.restore(); }
+      else if (o.type === 'text' && o.text) {
+        ctx.fillStyle = o.color; ctx.font = `${o.italic ? 'italic ' : ''}${o.bold ? 700 : 400} ${o.size * sc}px ${cssFamily(o.font, o.bold)}`; ctx.textBaseline = 'top';
+        o.text.split('\n').forEach((ln, j) => ctx.fillText(ln, X + 2 * sc, Y + 2 * sc + j * o.size * 1.3 * sc));
+      }
+    } catch { /* 그릴 수 없는 개체는 건너뜀 */ }
+  }
+  return cv;
+}
+async function toSystemClipboard(cv) {
+  try { const blob = await new Promise(r => cv.toBlob(r, 'image/png')); await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); return true; } catch { return false; }
+}
+export async function copyRegion(cut, eraseOnly) {
+  const m = S.marq; if (!m) { toast('먼저 복사할 영역을 드래그해서 상자를 그리세요'); return; }
+  try {
+    const cv = await captureRegion(m.page, m);
+    if (!eraseOnly) {
+      clip = { kind: 'img', dataUrl: cv.toDataURL('image/png'), nw: cv.width, nh: cv.height, w: m.w, t: Date.now() };
+      await toSystemClipboard(cv);
+    }
+    if (cut) {
+      const p = info[m.page], cvk = p.canvas.width / p.w;
+      const bg = p.canvas.width ? sampleRegion(p.canvas, m.x * cvk, m.y * cvk, m.w * cvk, m.h * cvk).bg : '#ffffff';
+      D.snap();
+      addObj(m.page, { id: uid(), type: 'whiteout', x: m.x, y: m.y, w: m.w, h: m.h, color: bg });
+      S.dirty = true;
+    }
+    toast(eraseOnly ? '선택 영역을 지웠습니다' : cut ? '잘라냈습니다. 원하는 곳에 붙여넣으세요' : '복사했습니다. 원하는 곳에 붙여넣으세요', 'ok');
+    if (cut || eraseOnly) clearMarq();
+    updateBar();
+  } catch (e) { console.warn('영역 복사 실패', e); toast('영역을 복사하지 못했습니다', 'err'); }
+}
+// 선택한 개체(글자·이미지·도형 등) 복사 / 잘라내기
+export function copySelected(cut) {
+  const f = S.selected && findObj(S.selected.id); if (!f) return;
+  const o = JSON.parse(JSON.stringify(f.o));
+  clip = { kind: 'obj', o, img: o.img ? S.imgs[o.img] : null, t: Date.now() };
+  try { if (o.type === 'text') navigator.clipboard?.writeText?.(o.text); } catch { /* 시스템 클립보드 불가 */ }
+  if (o.img && S.imgs[o.img]) loadImg(S.imgs[o.img]).then(im => { const cv = h('canvas'); cv.width = im.naturalWidth; cv.height = im.naturalHeight; cv.getContext('2d').drawImage(im, 0, 0); toSystemClipboard(cv); }).catch(() => {});
+  if (cut) removeSelected();
+  toast(cut ? '잘라냈습니다. 원하는 곳에 붙여넣으세요' : '복사했습니다. 원하는 곳에 붙여넣으세요', 'ok');
+  updateBar();
+}
+// 붙여넣기: 지금 보고 있는 쪽의 가운데에 놓는다(그다음 끌어서 옮김). 다른 쪽·다른 문서에서도 된다
+export async function pasteClip() {
+  if (!S.pdf) return;
+  if (clip) {
+    const c = currentCenter();
+    if (clip.kind === 'img') { addImage(clip.dataUrl, clip.nw, clip.nh, { width: clip.w }); return; }
+    const o = JSON.parse(JSON.stringify(clip.o)); o.id = uid();
+    if (clip.img) { const id = 'img' + (S.uid++); S.imgs[id] = clip.img; o.img = id; }
+    const nx = Math.max(0, Math.min(c.p.w - o.w, c.x - o.w / 2)), ny = Math.max(0, Math.min(c.p.h - o.h, c.y - o.h / 2));
+    if (o.pts) { const dx = nx - o.x, dy = ny - o.y; o.pts = o.pts.map(([x, y]) => [x + dx, y + dy]); }
+    o.x = nx; o.y = ny;
+    D.snap(); addObj(c.i, o); setTool('select'); select(o.id, c.i); S.dirty = true;
+    toast('붙여넣었습니다. 끌어서 위치를 옮기세요', 'ok');
+    return;
+  }
+  await pasteSystem();
+}
+async function pasteSystem(dt) {
+  try {
+    if (dt) {
+      const f = [...(dt.files || [])].find(x => x.type.startsWith('image/'));
+      if (f) { await addImageFile(f); return true; }
+      const t = dt.getData('text/plain'); if (t?.trim()) { addTextAtCenter(t); return true; }
+      return false;
+    }
+    const items = await navigator.clipboard.read();
+    for (const it of items) { const ty = it.types.find(x => x.startsWith('image/')); if (ty) { await addImageFile(await it.getType(ty)); return true; } }
+    const t = await navigator.clipboard.readText(); if (t?.trim()) { addTextAtCenter(t); return true; }
+  } catch { /* 권한 없음 */ }
+  toast('붙여넣을 내용이 없습니다. 다른 곳에서 먼저 복사해 주세요');
+  return false;
+}
+async function addImageFile(blob) {
+  const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  const im = await loadImg(url);
+  addImage(url, im.naturalWidth, im.naturalHeight, { width: Math.min(300, im.naturalWidth * 0.75) });
+}
+function addTextAtCenter(text) {
+  const c = currentCenter();
+  const o = { id: uid(), type: 'text', x: Math.max(0, c.x - 60), y: Math.max(0, c.y - S.style.size), size: S.style.size, color: S.style.color, bold: S.style.bold, font: S.style.font, text: text.replace(/\r/g, '').slice(0, 2000), bg: null, w: 20, h: 20 };
+  D.snap(); const el = addObj(c.i, o); setTool('select'); select(o.id, c.i); S.dirty = true;
+  styleObj(el, o);
+  toast('글자를 붙여넣었습니다. 더블클릭하면 고칠 수 있어요', 'ok');
+}
+function marqBar() {
+  const out = [];
+  if (S.marq) out.push(h('button', { class: 'btn small primary', onclick: () => copyRegion(false) }, '복사'), h('button', { class: 'btn small', onclick: () => copyRegion(true) }, '잘라내기'), h('button', { class: 'btn small', title: '선택 영역을 흰색으로 덮어 지웁니다', onclick: () => copyRegion(true, true) }, '지우기'));
+  out.push(h('button', { class: 'btn small', onclick: () => pasteClip() }, '붙여넣기'));
+  return out;
+}
+
 // ======================== 개체 설정 막대 ========================
 const HINTS = {
   text: '문서의 원하는 위치를 누르면 글자 상자가 생깁니다',
@@ -1001,13 +1250,14 @@ const HINTS = {
   highlight: '형광펜을 칠할 글자를 드래그해서 선택하세요',
   pen: '손가락이나 마우스로 문서 위에 직접 그리세요',
   whiteout: '가릴 영역을 드래그하세요 (지우개: 흰색으로 덮기)',
+  marquee: '복사할 영역을 드래그해 상자를 그리세요. 복사·잘라내기 뒤 원하는 곳에 붙여넣을 수 있습니다 (Ctrl+C · Ctrl+X · Ctrl+V)',
   hand: '화면을 끌어서 이동합니다',
   underline: '밑줄 칠 글자를 드래그해서 선택하세요',
   strike: '취소선을 그을 글자를 드래그해서 선택하세요',
   shape: '문서 위에서 드래그해 그립니다 (사각형·원·선·화살표)',
   redact: '지울 영역(개인정보 등)을 드래그해 표시하세요. 표시 후 「교정 적용」을 눌러야 영구 삭제됩니다',
   field: '입력칸이 들어갈 자리를 드래그하세요. 그린 칸을 두 번 누르면 글자를 고칠 수 있습니다',
-  edittext: '고칠 글자를 누르세요. Enter로 확정하면 글꼴·크기·색·밑줄을 바꾸는 막대가 나타납니다 (Esc 취소 · 모두 지우면 삭제)',
+  edittext: '고칠 글자를 누르세요. 누르면 글꼴·크기·굵게·색을 바꾸는 막대가 바로 나타납니다 (Enter 확인 · Esc 취소 · 모두 지우면 삭제)',
 };
 
 // 글꼴 고르기 (내장 글꼴 + 글꼴 파일 불러오기)
@@ -1064,22 +1314,38 @@ const stepper = (label, val, min, max, step, set) => h('div', { class: 'stepper'
   h('span', {}, String(Math.round(val))),
   h('button', { class: 'icon-btn', 'aria-label': label + ' 키우기', onclick: () => set(Math.min(max, val + step)), html: icon('plus') }));
 
+function textBar(o, live) {
+  const out = [];
+  out.push(fontPicker(o.font || 'noto', async id => { try { await loadDisplay(id, o.bold); } catch { toast('글꼴을 불러오지 못했습니다', 'err'); return; } live(v => { o.font = v === 'noto' ? undefined : v; S.style.font = o.font; })(id); }));
+  const setSize = live(v => { o.size = Math.max(6, Math.min(200, +v || o.size)); S.style.size = o.size; });
+  out.push(h('div', { class: 'stepper' },
+    h('button', { class: 'icon-btn', 'aria-label': '글자 크기 줄이기', onclick: () => setSize(Math.max(6, o.size - 1)), html: icon('minus') }),
+    h('input', { type: 'number', class: 'inp small sz', min: 6, max: 200, step: 0.5, value: Math.round(o.size * 10) / 10, 'aria-label': '글자 크기', title: '글자 크기(직접 입력)', onchange: e => setSize(e.target.value), onkeydown: e => e.stopPropagation() }),
+    h('button', { class: 'icon-btn', 'aria-label': '글자 크기 키우기', onclick: () => setSize(Math.min(200, o.size + 1)), html: icon('plus') })));
+  out.push(h('button', { class: 'tg' + (o.bold ? ' on' : ''), title: '굵게', onclick: live(() => { o.bold = !o.bold; S.style.bold = o.bold; }) }, h('b', {}, '가')));
+  out.push(h('button', { class: 'tg' + (o.italic ? ' on' : ''), title: '기울임', onclick: live(() => { o.italic = !o.italic; }) }, h('i', {}, '가')));
+  out.push(h('button', { class: 'tg' + (o.underline ? ' on' : ''), title: '밑줄', onclick: live(() => { o.underline = !o.underline; }) }, h('u', {}, '가')));
+  out.push(h('button', { class: 'tg' + (o.strike ? ' on' : ''), title: '취소선', onclick: live(() => { o.strike = !o.strike; }) }, h('s', {}, '가')));
+  out.push(swatches(PALETTE, o.color, live(c => { o.color = c; S.style.color = c; })));
+  if (o.bg) out.push(swatches(['#fff3a0', '#ffd6e0', '#d4f5dd', '#d6ebff'], o.bg, live(c => { o.bg = c; S.style.note = c; })));
+  return out;
+}
+
 function updateBar() {
   if (!barEl) return;
+  if (lineFmt && lineEl) {            // 본문 수정 중: 글꼴·크기·굵기·색 막대를 바로 보여 준다
+    const k = scale(), liveL = fn => v => { fn(v); lineFmt.changed = true; applyLineStyle(lineEl, lineFmt, k); updateBar(); setTimeout(() => lineEl?.focus(), 0); };
+    barEl.replaceChildren(...textBar(lineFmt, liveL), h('button', { class: 'btn small', title: '이 글자와 같은 글꼴·색·크기를 문서 전체에서 찾습니다', onclick: () => similarDialog(lineFmt.ref) }, '같은 서식 찾기'), h('button', { class: 'btn small primary', onclick: () => lineFmt.confirm?.() }, '확인'), h('button', { class: 'btn small', onclick: () => lineFmt.cancel?.() }, '취소'));
+    barEl.hidden = false;
+    return;
+  }
   const f = S.selected && findObj(S.selected.id);
   const o = f?.o, el = o && objEl(o.id);
   const parts = [];
   const live = (fn) => (v) => { D.snap(); fn(v); if (el) styleObj(el, o); updateBar(); };
   if (o) {
     if (o.type === 'text') {
-      parts.push(fontPicker(o.font || 'noto', async id => { try { await loadDisplay(id, o.bold); } catch { toast('글꼴을 불러오지 못했습니다', 'err'); return; } live(v => { o.font = v === 'noto' ? undefined : v; S.style.font = o.font; })(id); }));
-      parts.push(stepper('글자 크기', o.size, 6, 200, 1, live(v => { o.size = v; S.style.size = v; })));
-      parts.push(h('button', { class: 'tg' + (o.bold ? ' on' : ''), title: '굵게', onclick: live(() => { o.bold = !o.bold; S.style.bold = o.bold; }) }, h('b', {}, '가')));
-      parts.push(h('button', { class: 'tg' + (o.italic ? ' on' : ''), title: '기울임', onclick: live(() => { o.italic = !o.italic; }) }, h('i', {}, '가')));
-      parts.push(h('button', { class: 'tg' + (o.underline ? ' on' : ''), title: '밑줄', onclick: live(() => { o.underline = !o.underline; }) }, h('u', {}, '가')));
-      parts.push(h('button', { class: 'tg' + (o.strike ? ' on' : ''), title: '취소선', onclick: live(() => { o.strike = !o.strike; }) }, h('s', {}, '가')));
-      parts.push(swatches(PALETTE, o.color, live(c => { o.color = c; S.style.color = c; })));
-      if (o.bg) parts.push(swatches(['#fff3a0', '#ffd6e0', '#d4f5dd', '#d6ebff'], o.bg, live(c => { o.bg = c; S.style.note = c; })));
+      parts.push(...textBar(o, live));
     } else if (o.type === 'highlight') parts.push(swatches(HL_PALETTE, o.color, live(c => { o.color = c; S.style.hl = c; })));
     else if (o.type === 'whiteout') {
       parts.push(swatches(WO_PALETTE, o.color, live(c => { o.color = c; S.style.wo = c; })));
@@ -1107,9 +1373,13 @@ function updateBar() {
       parts.push(h('button', { class: 'btn small', title: '작게', onclick: grow(0.9) }, '작게'), h('button', { class: 'btn small', title: '크게', onclick: grow(1.1) }, '크게'));
     }
     parts.push(h('button', { class: 'icon-btn', title: '복제', 'aria-label': '복제', onclick: () => duplicate(f), html: icon('copy') }));
+    parts.push(h('button', { class: 'btn small', title: '복사 (Ctrl+C)', onclick: () => copySelected(false) }, '복사'), h('button', { class: 'btn small', title: '잘라내기 (Ctrl+X)', onclick: () => copySelected(true) }, '잘라내기'));
+    if (clip) parts.push(h('button', { class: 'btn small', title: '붙여넣기 (Ctrl+V)', onclick: () => pasteClip() }, '붙여넣기'));
     parts.push(h('button', { class: 'icon-btn danger', title: '삭제', 'aria-label': '삭제', onclick: removeSelected, html: icon('trash') }));
   } else if (HINTS[S.tool]) {
     parts.push(h('span', { class: 'hint' }, HINTS[S.tool]));
+    if (S.tool === 'edittext') parts.push(...simBar());
+    else if (S.tool === 'marquee') parts.push(...marqBar());
     if (S.tool === 'text' || S.tool === 'note') {
       parts.push(fontPicker(S.style.font || 'noto', id => { S.style.font = id === 'noto' ? undefined : id; updateBar(); }));
       parts.push(stepper('글자 크기', S.style.size, 6, 200, 1, v => { S.style.size = v; updateBar(); }));

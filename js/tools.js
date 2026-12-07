@@ -780,6 +780,7 @@ export const TOOLS = [
   { id: 'sign', group: 'edit', label: '채우기 및 서명', icon: 'sign', color: '#5258e4', desc: '서명을 그리거나 사진으로 올려 넣습니다.', cta: '열기', doc: true, run: signDialog },
   { id: 'image', group: 'edit', label: '이미지 삽입', icon: 'image', color: '#0f9d8a', desc: '사진·로고를 문서에 넣습니다.', doc: true, run: insertImage },
   { id: 'stamp', group: 'edit', label: '스탬프', icon: 'stamp', color: '#8e44ad', desc: "'승인됨', '초안' 같은 스탬프를 찍습니다.", cta: '열기', doc: true, run: stampDialog },
+  { id: 'marquee', group: 'edit', label: '영역 선택 · 복사 · 붙여넣기', icon: 'copy', color: '#0f9d8a', desc: '상자를 드래그해 복사·잘라내고, 다른 곳에 그림으로 붙여넣습니다.', doc: true, run: () => V.setTool('marquee') },
   { id: 'whiteout', group: 'edit', label: '지우개 (가리기)', icon: 'eraser', color: '#6b7280', desc: '영역을 드래그해 흰색으로 덮어 지웁니다.', doc: true, run: () => V.setTool('whiteout') },
 
   { id: 'organize', group: 'page', label: '페이지 정리', icon: 'grid', color: '#2f9e44', desc: '페이지 순서 변경·삭제·회전·복제·추출.', cta: '열기', doc: true, run: () => openOrganizer() },
@@ -806,7 +807,7 @@ TOOLS.push(...TOOLS2);
   TOOLS.push({ id: 'to-' + k, group: 'convert', label, icon: 'convert', color: '#0b7a9b', desc, doc: true, run: () => convertDialog(k), hidden: true }));
 export const PANEL = [
   { label: 'PDF 파일변환', icon: 'convert', color: '#0b7a9b', kids: ['aimd', 'to-docx', 'to-xlsx', 'to-pptx', 'to-png', 'to-txt', 'to-html', 'to-csv', 'getimages'] },
-  { id: 'edittext', label: 'PDF 편집', kids: ['edittext', 'text', 'image', 'whiteout'] },
+  { id: 'edittext', label: 'PDF 편집', kids: ['edittext', 'text', 'image', 'marquee', 'whiteout'] },
   { label: 'PDF 만들기', icon: 'file', color: '#e1251b', kids: ['create', 'create-blank', 'create-text', 'create-paste'] },
   { label: '주석', icon: 'note', color: '#d4a017', kids: ['note', 'highlight', 'underline', 'strike', 'pen', 'shape', 'stamp'] },
   { id: 'merge' },

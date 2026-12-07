@@ -44,7 +44,7 @@ function usageDialog() {
 }
 
 function keysDialog() {
-  const rows = [['Ctrl + O', 'PDF 열기'], ['Ctrl + S', '저장'], ['Ctrl + W', '현재 탭 닫기'], ['Ctrl + P', '인쇄'], ['Ctrl + Z / Ctrl + Y', '실행 취소 / 다시 실행'], ['Ctrl + F', '문서에서 찾기'], ['Ctrl + 휠, Ctrl + + / -', '확대 / 축소'], ['PageUp / PageDown', '이전 / 다음 페이지(화면)'], ['Ctrl + H', '읽기 모드'], ['Ctrl + L', '전체 화면 모드'], ['Shift + Ctrl + H', '자동 스크롤'], ['F9', '메뉴 막대 보이기/숨기기'], ['Delete', '선택한 개체 삭제'], ['Esc', '도구 해제 · 선택 해제']];
+  const rows = [['Ctrl + O', 'PDF 열기'], ['Ctrl + S', '저장'], ['Ctrl + W', '현재 탭 닫기'], ['Ctrl + P', '인쇄'], ['Ctrl + Z / Ctrl + Y', '실행 취소 / 다시 실행'], ['Ctrl + C / X / V', '복사 / 잘라내기 / 붙여넣기 (선택한 개체, 영역)'], ['V / H', '선택 도구 / 손 도구'], ['Shift + Ctrl + S', '다른 이름으로 저장'], ['Ctrl + 0 / 1 / 2', '페이지 맞춤 / 100% / 너비 맞춤'], ['Delete', '선택한 개체 삭제'], ['Ctrl + F', '문서에서 찾기'], ['Ctrl + 휠, Ctrl + + / -', '확대 / 축소'], ['PageUp / PageDown', '이전 / 다음 페이지(화면)'], ['Ctrl + H', '읽기 모드'], ['Ctrl + L', '전체 화면 모드'], ['Shift + Ctrl + H', '자동 스크롤'], ['F9', '메뉴 막대 보이기/숨기기'], ['Delete', '선택한 개체 삭제'], ['Esc', '도구 해제 · 선택 해제']];
   modal({ title: '단축키', body: h('table', { class: 'keys' }, rows.map(([k, t]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, t)))), actions: [{ label: '닫기', kind: 'primary' }] });
 }
 
@@ -113,7 +113,9 @@ export function initMenu(ctx) {
       { t: '실행 취소', i: 'undo', s: 'Ctrl+Z', d: !S.hist.length, f: () => D.undo() },
       { t: '다시 실행', i: 'redo', s: 'Ctrl+Y', d: !S.fut.length, f: () => D.redo() },
       '-',
-      { t: '복사', i: 'copy', s: 'Ctrl+C', d: 1, f: doc(() => document.execCommand('copy')) },
+      { t: '잘라내기', i: 'cut', s: 'Ctrl+X', d: 1, f: doc(() => S.tool === 'marquee' ? V.copyRegion(true) : V.copySelected(true)) },
+      { t: '복사', i: 'copy', s: 'Ctrl+C', d: 1, f: doc(() => S.tool === 'marquee' ? V.copyRegion(false) : V.copySelected(false)) },
+      { t: '붙여넣기', i: 'paste', s: 'Ctrl+V', d: 1, f: doc(() => V.pasteClip()) },
       { t: '선택한 개체 삭제', i: 'trash', s: 'Delete', d: 1, f: doc(() => V.removeSelected()) },
       '-',
       { t: '찾기…', i: 'search', s: 'Ctrl+F', d: 1, f: doc(focusSearch) },
@@ -121,6 +123,7 @@ export function initMenu(ctx) {
       { t: 'PDF 편집 (본문 글자 수정)', i: 'pen', d: 1, f: mode('edittext') },
       { t: '텍스트 추가', i: 'text', d: 1, f: mode('text') },
       { t: '이미지 추가…', i: 'image', d: 1, f: doc(insertImage) },
+      { t: '영역 선택 · 복사 · 붙여넣기', i: 'copy', d: 1, f: mode('marquee') },
       { t: '지우개 (가리기)', i: 'eraser', d: 1, f: mode('whiteout') },
       '-',
       { t: '페이지', i: 'file', d: 1, sub: () => [

@@ -297,8 +297,8 @@ $('#cards').append(...homeOrder.map(id => TOOLS.find(t => t.id === id)).map(t =>
   h('button', { class: 'btn', onclick: () => runTool(t), 'aria-label': (t.home || t.label) + ' ' + (t.cta || '열기') }, t.cta || '열기'))));
 
 // ---------- 편집 툴바 ----------
-const SHORT = { edittext: '본문수정', text: '텍스트', sign: '서명', note: '메모', highlight: '형광펜', pen: '펜', image: '이미지', stamp: '스탬프', whiteout: '지우개' };
-const MODE = new Set(['edittext', 'text', 'note', 'highlight', 'pen', 'whiteout']);
+const SHORT = { edittext: '본문수정', text: '텍스트', sign: '서명', note: '메모', highlight: '형광펜', pen: '펜', image: '이미지', stamp: '스탬프', marquee: '영역복사', whiteout: '지우개' };
+const MODE = new Set(['edittext', 'text', 'note', 'highlight', 'pen', 'whiteout', 'marquee']);
 $('#editTools').append(...Object.keys(SHORT).map(id => {
   const t = TOOLS.find(x => x.id === id);
   return h('button', { class: 'tb', 'data-tool': id, 'aria-label': t.label, title: t.label, onclick: () => { if (MODE.has(id)) V.setTool(S.tool === id ? 'select' : id); else runTool(t); } },
@@ -416,7 +416,7 @@ on('doc-loaded', () => {
 addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey;
   const typing = e.target.closest?.('input, textarea, select') || e.target.isContentEditable;
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); S.save(); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); S.save(); return; }  // Shift+Ctrl+S 도 같은 저장
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openPicker(); return; }
   if (mod && e.key.toLowerCase() === 'w' && S.pdf) { e.preventDefault(); closeDoc(); return; }
   if (!S.pdf || $('#editor').hidden) return;
@@ -426,6 +426,8 @@ addEventListener('keydown', e => {
   else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); D.redo(); }
   else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); V.zoomBy(1.2); }
   else if (mod && e.key === '-') { e.preventDefault(); V.zoomBy(1 / 1.2); }
+  else if (!mod && !e.altKey && e.key.toLowerCase() === 'v' && !e.shiftKey) V.setTool('select');
+  else if (!mod && !e.altKey && e.key.toLowerCase() === 'h' && !e.shiftKey) V.setTool('hand');
   else if (e.key === 'PageDown') V.stepPage(1);
   else if (e.key === 'PageUp') V.stepPage(-1);
 });
@@ -597,3 +599,13 @@ V.initViewer().then(() => {
   document.getElementById('bootfail')?.remove();
 }).catch(e => { console.error(e); window.__fatal && window.__fatal(e); });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---------- 버튼 툴팁: aria-label 을 title 로 복사(단축키 표기 포함) ----------
+{
+  const TIPS = { zSelect: '선택 도구 (V)', zHand: '손 도구 (H)', zOut: '축소 (Ctrl + -)', zIn: '확대 (Ctrl + +)', zFitPage: '페이지 맞춤 (Ctrl + 0)', zFitW: '너비 맞춤 (Ctrl + 2)', btnSave: '저장 (Ctrl + S)', btnOpen: '다른 파일 열기 (Ctrl + O)', btnUndo: '실행 취소 (Ctrl + Z)', btnRedo: '다시 실행 (Ctrl + Y)' };
+  const apply = () => {
+    for (const [id, t] of Object.entries(TIPS)) { const b = document.getElementById(id); if (b && b.title !== t) b.title = t; }
+    document.querySelectorAll('button[aria-label]:not([title])').forEach(b => { b.title = b.getAttribute('aria-label'); });
+  };
+  apply(); new MutationObserver(apply).observe(document.body, { childList: true, subtree: true });
+}

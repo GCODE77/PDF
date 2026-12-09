@@ -1,5 +1,5 @@
 {
- "version": "2.1.0",
- "notes": "본문수정·텍스트 편집 시 글꼴/크기/굵게/색 막대 항상 표시, 같은 서식 찾기, 수정한 글자 다시 고치기, 영역 선택·복사·잘라내기·붙여넣기(그림판처럼), 단축키와 버튼 툴팁 보강",
+ "version": "2.1.1",
+ "notes": "메모 배경색·투명도 설정 추가(저장 PDF에도 반영)",
  "setup": "https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso-Setup.exe"
 }

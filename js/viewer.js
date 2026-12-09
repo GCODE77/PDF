@@ -599,8 +599,8 @@ function styleObj(el, o) {
     st.fontFamily = cssFamily(o.font, o.bold); st.fontStyle = o.italic ? 'italic' : 'normal';
     st.textDecoration = [o.underline && 'underline', o.strike && 'line-through'].filter(Boolean).join(' ') || 'none';
     if (o.font && o.font !== 'noto' && !isLoaded(o.font, o.bold)) loadDisplay(o.font, o.bold).then(() => styleObj(el, o)).catch(() => {});
-    st.padding = (o.bg ? 4 : 2) * k + 'px'; st.background = o.bg || 'transparent';
-    if (o.bg) st.border = Math.max(1, 0.5 * k) + 'px solid #e0c200';
+    st.padding = (o.bg ? 4 : 2) * k + 'px'; st.background = o.bg ? rgba(o.bg, o.bgA ?? 1) : 'transparent';
+    if (o.bg) st.border = Math.max(1, 0.5 * k) + 'px solid ' + rgba('#e0c200', o.bgA ?? 1);
     st.minWidth = o.size * 0.6 * k + 'px';
     if (!el.isContentEditable) { o.w = el.offsetWidth / k; o.h = el.offsetHeight / k; }
     st.transform = o.rot ? `rotate(${o.rot}deg)` : '';
@@ -826,7 +826,7 @@ function bindPage(p, i) {
       e.preventDefault();
       D.snap();
       const note = S.tool === 'note';
-      const o = { id: uid(), type: 'text', x: Math.max(0, pt[0] - 4), y: Math.max(0, pt[1] - S.style.size * 0.7), size: S.style.size, color: S.style.color, bold: S.style.bold, font: S.style.font, text: '', bg: note ? S.style.note : null, w: 20, h: 20, _fresh: true };
+      const o = { id: uid(), type: 'text', x: Math.max(0, pt[0] - 4), y: Math.max(0, pt[1] - S.style.size * 0.7), size: S.style.size, color: S.style.color, bold: S.style.bold, font: S.style.font, text: '', bg: note ? S.style.note : null, bgA: note ? (S.style.noteA ?? 1) : undefined, w: 20, h: 20, _fresh: true };
       const el = addObj(i, o);
       setTool('select');
       setTimeout(() => editText(el, o), 0);
@@ -1305,6 +1305,10 @@ function mosaicPreview(el, o) {
   pixelate(ctx, dx, dy, dw, dh, mosaicTile(o.w, o.h, o.mosaic) * k);
 }
 const shapeKinds = (cur, set) => h('div', { class: 'seg inline' }, [['rect', '사각형'], ['ellipse', '원'], ['line', '선'], ['arrow', '화살표']].map(([k, t]) => h('button', { class: 'btn small' + (k === cur ? ' primary' : ''), onclick: () => set(k) }, t)));
+function rgba(hex, a) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
+  return m ? `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${a})` : hex;
+}
 function swatches(list, cur, set) {
   return h('div', { class: 'swatches' }, list.map(c => h('button', { class: 'sw' + (c.toLowerCase() === (cur || '').toLowerCase() ? ' on' : ''), style: { background: c }, 'aria-label': '색 ' + c, onclick: () => set(c) })),
     h('label', { class: 'sw custom', title: '다른 색' }, h('input', { type: 'color', value: cur && cur.length === 7 ? cur : '#000000', oninput: e => set(e.target.value) })));
@@ -1327,7 +1331,16 @@ function textBar(o, live) {
   out.push(h('button', { class: 'tg' + (o.underline ? ' on' : ''), title: '밑줄', onclick: live(() => { o.underline = !o.underline; }) }, h('u', {}, '가')));
   out.push(h('button', { class: 'tg' + (o.strike ? ' on' : ''), title: '취소선', onclick: live(() => { o.strike = !o.strike; }) }, h('s', {}, '가')));
   out.push(swatches(PALETTE, o.color, live(c => { o.color = c; S.style.color = c; })));
-  if (o.bg) out.push(swatches(['#fff3a0', '#ffd6e0', '#d4f5dd', '#d6ebff'], o.bg, live(c => { o.bg = c; S.style.note = c; })));
+  if (o.bg) {
+    out.push(h('span', { class: 'muted small', style: { margin: '0 2px 0 8px' } }, '배경'));
+    out.push(swatches(['#fff3a0', '#ffd6e0', '#d4f5dd', '#d6ebff', '#ffffff'], o.bg, live(c => { o.bg = c; S.style.note = c; })));
+    const pct = Math.round((o.bgA ?? 1) * 100), lab = h('span', { class: 'small', style: { minWidth: '34px' } }, pct + '%');
+    out.push(h('span', { class: 'muted small', style: { margin: '0 2px 0 8px' } }, '투명도'));
+    out.push(h('input', { type: 'range', class: 'bgalpha', min: 10, max: 100, step: 5, value: pct, 'aria-label': '메모 배경 불투명도', title: '배경 불투명도(왼쪽일수록 투명)',
+      oninput: e => { lab.textContent = e.target.value + '%'; },
+      onchange: e => live(() => { o.bgA = +e.target.value / 100; S.style.noteA = o.bgA; })() }));
+    out.push(lab);
+  }
   return out;
 }
 

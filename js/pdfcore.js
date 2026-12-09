@@ -213,7 +213,7 @@ export async function flatten(bytes, overlays, imgs) {
         const angT = rotT ? degrees(g.r - rotT) : ang;
         if (o.bg) {
           const [px, py] = g.d2p(...R(o.x, o.y + o.h));
-          page.drawRectangle({ x: px, y: py, width: o.w, height: o.h, rotate: angT, color: hex(o.bg), borderColor: hex('#e0c200'), borderWidth: 0.5 });
+          page.drawRectangle({ x: px, y: py, width: o.w, height: o.h, rotate: angT, color: hex(o.bg), opacity: o.bgA ?? 1, borderColor: hex('#e0c200'), borderOpacity: o.bgA ?? 1, borderWidth: 0.5 });
         }
         o.text.split('\n').forEach((line, i) => {
           if (!line.trim()) return;

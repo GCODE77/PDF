@@ -1,6 +1,6 @@
 // 뷰어(페이지 표시 · 확대/축소) + 편집 개체(텍스트·메모·서명·이미지·형광펜·펜·가리기)
 import { S, $, $$, h, icon, emit, on, toast, uid, pickFiles, modal, busy } from './state.js';
-import { FS, LH, BASE, whiteToAlpha, pixelate, mosaicTile, MOSAIC_LEVELS, MOSAIC_NOTE } from './pdfcore.js';
+import { FS, whiteToAlpha, pixelate, mosaicTile, MOSAIC_LEVELS, MOSAIC_NOTE, extractPages } from './pdfcore.js';
 import { editableLines, sampleRegion } from './layout.js';
 import { allFonts, GROUP_ORDER, cssFamily, loadDisplay, isLoaded, hasBold, measure, baseOf, addUserFont } from './textfonts.js';
 import * as D from './doc.js';
@@ -36,6 +36,7 @@ export async function initViewer() {
   on('overlays-changed', () => { renderOverlays(); info.forEach((_, i) => buildEditLayer(i)); });
   viewerEl.addEventListener('scroll', () => requestAnimationFrame(kick), { passive: true });
   new ResizeObserver(() => {
+    if (lineFmt) { kick(); return; }     // 본문 수정 중 창 크기 변화(폰 키보드 등)로는 다시 배치하지 않는다
     if (isBook() && S.pdf && info.length && bookSingle() !== lastSingle) { relayout(); return; }     // 폰을 돌려 펼침면 <-> 한 장으로 바뀜
     if (S.fit && S.pdf) fit(S.fit, true); else kick();
   }).observe(viewerEl);
@@ -204,11 +205,13 @@ function applyVisibility() {
 }
 const measureTops = () => { tops = info.map(p => (p.el.style.display === 'none' ? -1 : p.el.offsetTop)); };
 function layout() {
+  if (lineFmt && lineEl?.isConnected) lineFmt.commit();     // 다시 배치하면 입력칸이 사라지므로 먼저 확정
   const k = scale();
   applyGrid(); applyVisibility();
   info.forEach(p => { p.el.style.width = p.w * k + 'px'; p.el.style.height = p.h * k + 'px'; });
   measureTops();
   $$('.obj', pagesEl).forEach(el => { const f = findObj(el.dataset.id); if (f) styleObj(el, f.o); });
+  placeMarq();
   info.forEach(p => { p.gen++; p.task?.cancel?.(); p.rendered = false; p.rendering = false; p.textEl.replaceChildren(); p.linkEl.replaceChildren(); });
   kick();
   emit('zoom');
@@ -565,6 +568,7 @@ function renderOverlays() {
     p.ovEl.replaceChildren();
     (S.overlays[i] || []).forEach(o => mountObj(i, o));
   });
+  placeMarq();
   if (S.selected) { const el = objEl(S.selected.id); if (el) el.classList.add('sel'); else S.selected = null; }
   rotEl = null; syncRotHandle();
   updateBar();
@@ -785,6 +789,7 @@ export function removeSelected() {
 }
 
 function editText(el, o) {
+  if (el.isContentEditable) return;     // 이미 편집 중 (두 번 누르면 done 이 겹쳐 이력이 두 번 쌓인다)
   select(o.id, +el.dataset.page);
   el.contentEditable = 'true';
   el.classList.add('editing');
@@ -794,12 +799,16 @@ function editText(el, o) {
   const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
   const paste = ev => { ev.preventDefault(); document.execCommand('insertText', false, ev.clipboardData.getData('text/plain')); };
   const done = () => {
-    el.removeEventListener('blur', done); el.removeEventListener('paste', paste);
+    el.removeEventListener('blur', done); el.removeEventListener('paste', paste); el.removeEventListener('keydown', esc);
     el.contentEditable = 'false'; el.classList.remove('editing');
-    o.text = el.innerText.replace(/\n+$/, '');
+    const text = el.innerText.replace(/\n+$/, '');
+    const f = findObj(o.id);
+    if (f?.o !== o) return;               // 편집 중에 실행 취소 등으로 개체가 바뀐 경우
+    // 이미 있던 글자는 바뀌었을 때만, 바꾸기 전 상태를 이력에 남긴다 (새 글자는 만들 때 이미 남겼다)
+    if (!o._fresh && (!text.trim() || text !== o.text.replace(/\n+$/, ''))) D.snap();
+    o.text = text;
     if (!o.text.trim()) {
-      const f = findObj(o.id);
-      if (f) f.list.splice(f.list.indexOf(o), 1);
+      f.list.splice(f.list.indexOf(o), 1);
       el.remove();
       if (o._fresh) S.hist.pop();
       S.selected = null; emit('selection'); emit('history');
@@ -810,9 +819,10 @@ function editText(el, o) {
     styleObj(el, o);
     syncRotHandle();
   };
+  const esc = ev => { if (ev.key !== 'Escape') return; if (!o._fresh) el.textContent = o.text; el.blur(); };
   el.addEventListener('paste', paste);
   el.addEventListener('blur', done);
-  el.addEventListener('keydown', ev => { if (ev.key === 'Escape') el.blur(); });
+  el.addEventListener('keydown', esc);
 }
 
 // ---------- 페이지에서 직접 만들기 ----------
@@ -982,8 +992,9 @@ function startLineEdit(i, ln, key, el, ev0) {
     if (ev.target.closest?.('.eline')) { ev.stopPropagation(); ev.preventDefault(); }   // 다른 줄을 누르면 일단 이 줄만 확정
     finish();
   };
-  setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
+  setTimeout(() => { if (!done) document.addEventListener('pointerdown', outside, true); }, 0);
   fmt.confirm = () => { confirmed = true; finish(); };
+  fmt.commit = () => finish();     // 바뀐 것이 있을 때만 반영
   fmt.cancel = () => { cancelled = true; finish(); };
   el.addEventListener('keydown', ev => {
     if (ev.key === 'Enter') { ev.preventDefault(); confirmed = true; finish(); }
@@ -1020,7 +1031,7 @@ async function runSimilar(ref, crit) {
   const hits = [];
   try {
     for (let i = 0; i < info.length; i++) {
-      if (bz.stopped) break;
+      if (bz.stopped || bz.cancelled) break;
       bz.set?.(`같은 서식을 찾는 중… ${i + 1}/${info.length}장`);
       const p = info[i], page = await S.pdf.getPage(i + 1);
       const lines = p.lines || (p.lines = await editableLines(page, pdfjsLib));
@@ -1041,6 +1052,7 @@ async function runSimilar(ref, crit) {
     }
   } catch (e) { console.warn('같은 서식 찾기 실패', e); toast('찾는 중 오류가 났습니다', 'err'); }
   finally { bz.close(); }
+  if (bz.cancelled) { toast('같은 서식 찾기를 취소했습니다'); return; }
   if (!hits.length) { S.sim = null; toast('같은 서식의 글자를 찾지 못했습니다'); info.forEach((_, i) => buildEditLayer(i)); updateBar(); return; }
   S.sim = { hits, idx: 0, keys: new Set(hits.map(x => x.i + ':' + x.key)) };
   info.forEach((_, i) => buildEditLayer(i));
@@ -1051,6 +1063,7 @@ function simGo(d) {
   const s = S.sim; if (!s) return;
   s.idx = (s.idx + d + s.hits.length) % s.hits.length;
   const t = s.hits[s.idx];
+  if (!LY().cont && info[t.i]?.el.style.display === 'none') scrollToPage(t.i + 1);     // 한 쪽·책 보기: 그 쪽으로 먼저 넘긴다
   viewerEl.scrollTop = Math.max(0, tops[t.i] + t.top * scale() - viewerEl.clientHeight / 3);
   info.forEach((_, i) => buildEditLayer(i));
   updateBar();
@@ -1116,8 +1129,17 @@ export function addImage(dataUrl, nw, nh, opts = {}) {
 
 // ======================== 상자 선택 · 복사 · 잘라내기 · 붙여넣기 (그림판처럼) ========================
 let clip = null;          // { kind: 'obj', o, img } | { kind: 'img', dataUrl, nw, nh, w }
-addEventListener('blur', () => { if (clip) clip.stale = true; });          // 다른 프로그램에서 복사했을 수 있으니, 창을 떠났다 오면 시스템 클립보드를 우선한다
+const staleClip = () => { if (clip) clip.stale = true; };
+addEventListener('blur', staleClip);          // 다른 프로그램에서 복사했을 수 있으니, 창을 떠났다 오면 시스템 클립보드를 우선한다
+addEventListener('copy', staleClip); addEventListener('cut', staleClip);     // 글자를 복사·잘라낸 경우도 마찬가지
 const loadImg = src => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+function placeMarq() {
+  const m = S.marq, p = m && info[m.page]; if (!p) return;
+  let box = p.ovEl.querySelector(':scope > .marq');
+  if (!box) p.ovEl.append(box = h('div', { class: 'marq' }));
+  const k = scale();
+  Object.assign(box.style, { left: m.x * k + 'px', top: m.y * k + 'px', width: m.w * k + 'px', height: m.h * k + 'px' });
+}
 function clearMarq() { if (S.marq) { S.marq = null; document.querySelectorAll('.marq').forEach(e => e.remove()); } }
 function drawMarq(e, i, ov) {
   e.preventDefault();
@@ -1137,35 +1159,29 @@ function drawMarq(e, i, ov) {
   };
   ov.addEventListener('pointermove', mv); ov.addEventListener('pointerup', up); ov.addEventListener('pointercancel', up);
 }
-// 선택 상자 안을 그림으로 만든다: 원본 PDF 를 선명하게 다시 그린 뒤, 그 위에 넣은 흰색 가리개·이미지·글자를 얹는다
+// 선택 상자 안을 그림으로 만든다. 편집 개체가 있는 쪽은 저장할 때와 같은 방식(D.flattenAll)으로 그 쪽만 구운 뒤 그린다:
+// 화면과 같은 모양이 되고, 교정 상자·모자이크 아래의 원본은 복사본에 남지 않는다
 async function captureRegion(i, m) {
-  const page = await S.pdf.getPage(i + 1);
-  const sc = Math.min(4, Math.max(2, 2400 / Math.max(m.w, m.h)));
-  const cv = h('canvas'); cv.width = Math.max(1, Math.round(m.w * sc)); cv.height = Math.max(1, Math.round(m.h * sc));
-  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
-  await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: sc, offsetX: -m.x * sc, offsetY: -m.y * sc }) }).promise;
-  for (const o of S.overlays[i] || []) {
-    if (o.x + o.w < m.x || o.x > m.x + m.w || o.y + o.h < m.y || o.y > m.y + m.h) continue;
-    const X = (o.x - m.x) * sc, Y = (o.y - m.y) * sc;
-    try {
-      if (o.type === 'whiteout') { ctx.fillStyle = o.color; ctx.fillRect(X, Y, o.w * sc, o.h * sc); }
-      else if (o.type === 'image' && S.imgs[o.img]) { ctx.save(); ctx.globalAlpha = o.opacity ?? 1; ctx.translate(X + o.w * sc / 2, Y + o.h * sc / 2); ctx.rotate((o.rot || 0) * Math.PI / 180); ctx.drawImage(await loadImg(S.imgs[o.img]), -o.w * sc / 2, -o.h * sc / 2, o.w * sc, o.h * sc); ctx.restore(); }
-      else if (o.type === 'text' && o.text) {
-        ctx.fillStyle = o.color; ctx.font = `${o.italic ? 'italic ' : ''}${o.bold ? 700 : 400} ${o.size * sc}px ${cssFamily(o.font, o.bold)}`; ctx.textBaseline = 'top';
-        o.text.split('\n').forEach((ln, j) => ctx.fillText(ln, X + 2 * sc, Y + 2 * sc + j * o.size * 1.3 * sc));
-      }
-    } catch { /* 그릴 수 없는 개체는 건너뜀 */ }
-  }
-  return cv;
+  const list = S.overlays[i] || [];
+  const tmp = list.length ? await D.openPdfjs(await D.flattenAll(await extractPages(S.bytes, [i]), { 0: list }, S.imgs)) : null;
+  try {
+    const page = await (tmp || S.pdf).getPage(tmp ? 1 : i + 1);
+    const sc = Math.min(4, Math.max(2, 2400 / Math.max(m.w, m.h)));
+    const cv = h('canvas'); cv.width = Math.max(1, Math.round(m.w * sc)); cv.height = Math.max(1, Math.round(m.h * sc));
+    const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: sc, offsetX: -m.x * sc, offsetY: -m.y * sc }) }).promise;
+    return cv;
+  } finally { if (tmp) D.killPdf(tmp); }
 }
 async function toSystemClipboard(cv) {
   try { const blob = await new Promise(r => cv.toBlob(r, 'image/png')); await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); return true; } catch { return false; }
 }
 export async function copyRegion(cut, eraseOnly) {
   const m = S.marq; if (!m) { toast('먼저 복사할 영역을 드래그해서 상자를 그리세요'); return; }
+  const bz = !eraseOnly && S.overlays[m.page]?.length && S.bytes.length > 2e6 ? busy('영역을 복사하는 중…') : null;
   try {
-    const cv = await captureRegion(m.page, m);
     if (!eraseOnly) {
+      const cv = await captureRegion(m.page, m);
       clip = { kind: 'img', dataUrl: cv.toDataURL('image/png'), nw: cv.width, nh: cv.height, w: m.w, t: Date.now() };
       await toSystemClipboard(cv);
     }
@@ -1180,10 +1196,12 @@ export async function copyRegion(cut, eraseOnly) {
     if (cut || eraseOnly) clearMarq();
     updateBar();
   } catch (e) { console.warn('영역 복사 실패', e); toast('영역을 복사하지 못했습니다', 'err'); }
+  finally { bz?.close(); }
 }
 // 선택한 개체(글자·이미지·도형 등) 복사 / 잘라내기
 export function copySelected(cut) {
-  const f = S.selected && findObj(S.selected.id); if (!f) return;
+  const f = S.selected && findObj(S.selected.id);
+  if (!f) { if (!cut) copyTextSelection(); return; }     // 고른 개체가 없으면 화면에서 드래그한 글자를 복사
   const o = JSON.parse(JSON.stringify(f.o));
   clip = { kind: 'obj', o, img: o.img ? S.imgs[o.img] : null, t: Date.now() };
   try { if (o.type === 'text') navigator.clipboard?.writeText?.(o.text); } catch { /* 시스템 클립보드 불가 */ }
@@ -1192,9 +1210,18 @@ export function copySelected(cut) {
   toast(cut ? '잘라냈습니다. 원하는 곳에 붙여넣으세요' : '복사했습니다. 원하는 곳에 붙여넣으세요', 'ok');
   updateBar();
 }
+async function copyTextSelection() {
+  const t = getSelection().toString();
+  if (!t.trim()) { toast('복사할 개체나 글자를 먼저 선택해 주세요'); return; }
+  try { await navigator.clipboard.writeText(t); }
+  catch { if (!document.execCommand('copy')) { toast('글자를 복사하지 못했습니다', 'err'); return; } }
+  staleClip();
+  toast('글자를 복사했습니다', 'ok');
+}
 // 붙여넣기: 지금 보고 있는 쪽의 가운데에 놓는다(그다음 끌어서 옮김). 다른 쪽·다른 문서에서도 된다
 export async function pasteClip() {
   if (!S.pdf) return;
+  if (clip?.stale && await pasteSystem(null, true)) return;     // 그 사이 다른 것을 복사했을 수 있으면 시스템 클립보드 먼저
   if (clip) {
     const c = currentCenter();
     if (clip.kind === 'img') { addImage(clip.dataUrl, clip.nw, clip.nh, { width: clip.w }); return; }
@@ -1209,7 +1236,7 @@ export async function pasteClip() {
   }
   await pasteSystem();
 }
-async function pasteSystem(dt) {
+async function pasteSystem(dt, quiet) {
   try {
     if (dt) {
       const f = [...(dt.files || [])].find(x => x.type.startsWith('image/'));
@@ -1221,7 +1248,7 @@ async function pasteSystem(dt) {
     for (const it of items) { const ty = it.types.find(x => x.startsWith('image/')); if (ty) { await addImageFile(await it.getType(ty)); return true; } }
     const t = await navigator.clipboard.readText(); if (t?.trim()) { addTextAtCenter(t); return true; }
   } catch { /* 권한 없음 */ }
-  toast('붙여넣을 내용이 없습니다. 다른 곳에서 먼저 복사해 주세요');
+  if (!quiet) toast('붙여넣을 내용이 없습니다. 다른 곳에서 먼저 복사해 주세요');
   return false;
 }
 async function addImageFile(blob) {

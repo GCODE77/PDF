@@ -1,5 +1,5 @@
 {
- "version": "2.1.1",
- "notes": "메모 배경색·투명도 설정 추가(저장 PDF에도 반영)",
+ "version": "2.1.2",
+ "notes": "설치 앱 인쇄 수정(앱에서 프린터 선택, 취소 가능), 암호 PDF 열기·글자 재편집·영역 복사·붙여넣기·업데이트 취소 등 오류 수정",
  "setup": "https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso-Setup.exe"
 }

@@ -102,55 +102,70 @@ else {
   const cleanOld = () => { try { for (const n of fs.readdirSync(os.tmpdir())) if (n.startsWith('pdfg-update-')) { const p = path.join(os.tmpdir(), n); if (Date.now() - fs.statSync(p).mtimeMs > 864e5) fs.rmSync(p, { recursive: true, force: true }); } } catch { /* 무시 */ } };
   // 내려받기: 방식을 바꿔 가며 시도한다(Chromium fetch → Chromium request → Node https(HTTP/1.1) → curl.exe).
   // 회사망·프록시·HTTP2 오류로 한 방식이 막혀도 다른 방식은 되는 경우가 많다.
-  const toFile = (stream, file, total, e) => new Promise((resolve, reject) => {
+  const toFile = (stream, file, total, e, signal) => new Promise((resolve, reject) => {
     const out = fs.createWriteStream(file); let got = 0;
+    signal.addEventListener('abort', () => { stream.destroy?.(); out.destroy(); reject(signal.reason); }, { once: true });
     out.on('error', reject); out.on('close', () => resolve(got));
     stream.on('data', c => { got += c.length; if (!out.write(c)) { stream.pause(); out.once('drain', () => stream.resume()); } if (total) e.sender.send('update-progress', got / total); });
     stream.on('end', () => out.end());
     stream.on('error', err => { out.destroy(); reject(err); });
     stream.on('aborted', () => { out.destroy(); reject(new Error('연결이 끊겼습니다')); });
   });
-  const dlFetch = async (url, e, file) => {
-    const res = await net.fetch(url);
+  const dlFetch = async (url, e, file, signal) => {
+    const res = await net.fetch(url, { signal });
     if (!res.ok) throw new Error('서버가 파일을 주지 않았습니다 (HTTP ' + res.status + ')');
     const total = +res.headers.get('content-length') || 0;
     const { Readable } = require('stream');
-    return { got: await toFile(Readable.fromWeb(res.body), file, total, e), total };
+    return { got: await toFile(Readable.fromWeb(res.body), file, total, e, signal), total };
   };
-  const dlRequest = (url, e, file) => new Promise((resolve, reject) => {
+  const dlRequest = (url, e, file, signal) => new Promise((resolve, reject) => {
     const rq = net.request({ url, redirect: 'follow', useSessionCookies: false });
+    signal.addEventListener('abort', () => { rq.abort(); reject(signal.reason); }, { once: true });
     rq.on('response', r => {
       if (r.statusCode !== 200) { rq.abort(); return reject(new Error('서버가 파일을 주지 않았습니다 (HTTP ' + r.statusCode + ')')); }
       const total = +r.headers['content-length'] || 0;
-      toFile(r, file, total, e).then(got => resolve({ got, total }), reject);
+      toFile(r, file, total, e, signal).then(got => resolve({ got, total }), reject);
     });
     rq.on('error', reject); rq.end();
   });
-  const dlHttps = (url, e, file) => new Promise((resolve, reject) => {
+  const dlHttps = (url, e, file, signal) => new Promise((resolve, reject) => {
     const https = require('https');
-    const go = (u, n) => https.get(u, { headers: { 'User-Agent': 'PDF-Gongjakso-Updater' } }, r => {
+    const go = (u, n) => https.get(u, { signal, headers: { 'User-Agent': 'PDF-Gongjakso-Updater' } }, r => {
       if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && n < 6) { r.resume(); return go(new URL(r.headers.location, u).href, n + 1); }
       if (r.statusCode !== 200) { r.resume(); return reject(new Error('서버가 파일을 주지 않았습니다 (HTTP ' + r.statusCode + ')')); }
       const total = +r.headers['content-length'] || 0;
-      toFile(r, file, total, e).then(got => resolve({ got, total }), reject);
+      toFile(r, file, total, e, signal).then(got => resolve({ got, total }), reject);
     }).on('error', reject);
     go(url, 0);
   });
-  const dlCurl = (url, e, file) => new Promise((resolve, reject) => {
+  const dlCurl = (url, e, file, signal) => new Promise((resolve, reject) => {
     const exe = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'curl.exe');
     if (!fs.existsSync(exe)) return reject(new Error('curl 없음'));
     const c = spawn(exe, ['-L', '-f', '-sS', '--retry', '2', '-o', file, url], { windowsHide: true });
+    signal.addEventListener('abort', () => { c.kill(); reject(signal.reason); }, { once: true });
     let msg = ''; c.stderr.on('data', d => { msg += d; });
     const t = setInterval(() => { try { e.sender.send('update-progress', Math.min(0.99, fs.statSync(file).size / 114e6)); } catch { /* 아직 없음 */ } }, 500);
     c.on('error', err => { clearInterval(t); reject(err); });
     c.on('close', code => { clearInterval(t); code === 0 ? resolve({ got: fs.statSync(file).size, total: 0 }) : reject(new Error('curl 실패 ' + code + ' ' + msg.trim().slice(0, 120))); });
   });
   const DL_MODES = [['fetch', dlFetch], ['request', dlRequest], ['https', dlHttps], ['curl', dlCurl]];
-  async function download(url, e, file, mode = 0) {
+  // 60초 동안 한 바이트도 늘지 않으면 그 방식은 끊고 다음 방식으로. 사용자가 취소하면(cancel) 바로 끊는다
+  const STALL_MS = 60000;
+  async function download(url, e, file, mode, cancel) {
     const [name, fn] = DL_MODES[mode % DL_MODES.length];
     try { fs.rmSync(file, { force: true }); } catch { /* 무시 */ }
     let r;
-    try { r = await fn(url, e, file); } catch (err) { throw new Error('[' + name + '] ' + (err.message || err)); }
+    const ac = new AbortController();
+    const onCancel = () => ac.abort(new Error('취소'));
+    cancel.addEventListener('abort', onCancel, { once: true });
+    let last = 0, since = Date.now();
+    const watch = setInterval(() => {
+      let size = 0; try { size = fs.statSync(file).size; } catch { /* 아직 없음 */ }
+      if (size !== last) { last = size; since = Date.now(); } else if (Date.now() - since > STALL_MS) ac.abort(new Error('응답이 없습니다'));
+    }, 2000);
+    try { cancel.throwIfAborted(); r = await fn(url, e, file, ac.signal); }
+    catch (err) { throw new Error('[' + name + '] ' + (ac.signal.reason?.message || err.message || err)); }
+    finally { clearInterval(watch); cancel.removeEventListener('abort', onCancel); }
     if (r.total && r.got !== r.total) throw new Error('[' + name + '] 내려받은 파일이 완전하지 않습니다 (' + r.got + '/' + r.total + ')');
     log('downloaded via ' + name + ' ' + r.got + ' bytes');
     return r.got;
@@ -181,10 +196,14 @@ else {
     } catch (e3) { errs.push(e3.code || String(e3)); }
     throw new Error('설치 파일을 실행하지 못했습니다 (' + errs.join(' / ') + ')');
   }
+  let updateCancel = null;
+  ipcMain.handle('cancel-update', () => { updateCancel?.abort(); });
   ipcMain.handle('install-update', async (e, url) => {
     if (!/^https:\/\/github\.com\/GCODE77\/PDF\/releases\//.test(String(url))) throw new Error('허용되지 않은 주소');
     if (updating) throw new Error('이미 내려받는 중입니다');
     updating = true;
+    updateCancel = new AbortController();
+    const cancel = updateCancel.signal;
     cleanOld();
     let file = '';
     try {
@@ -194,8 +213,10 @@ else {
       log('start v=' + app.getVersion() + ' url=' + url);
       let got = 0, lastErr = null;
       for (let t = 1; t <= 8; t++) {                               // 방식을 바꿔 가며 최대 8번
-        try { got = await download(url, e, file, t - 1); lastErr = null; break; }
-        catch (err) { lastErr = err; log('download try ' + t + ' failed: ' + (err.message || err)); await wait(800 * Math.min(t, 3)); }
+        file = path.join(dir, 't' + t, 'PDF-Gongjakso-Setup.exe');   // 끊은 시도가 늦게 써도 섞이지 않게
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        try { got = await download(url, e, file, t - 1, cancel); lastErr = null; break; }
+        catch (err) { if (cancel.aborted) return { cancelled: true }; lastErr = err; log('download try ' + t + ' failed: ' + (err.message || err)); await wait(800 * Math.min(t, 3)); }
       }
       if (lastErr) throw new Error('내려받지 못했습니다: ' + String(lastErr.message || lastErr).replace(/^net::/, ''));
       // 회사 보안 장치가 안내 페이지로 바꿔치기한 경우를 걸러낸다
@@ -203,6 +224,7 @@ else {
       if (got < 5e6 || head.toString('latin1') !== 'MZ') throw new Error('내려받은 파일이 설치 파일이 아닙니다 (회사 보안 장치·프록시가 막았을 수 있음)');
       if (process.env.PDFG_TEST_FAKE_EXE) fs.copyFileSync(process.env.PDFG_TEST_FAKE_EXE, file);   // 시험용: 실제 설치 대신 가짜 실행 파일
       if (process.env.PDFG_TEST_NO_LAUNCH) return { file, size: got };
+      if (cancel.aborted) return { cancelled: true };
       try { await launch(file); }
       catch (err) {
         // 자동 실행이 끝내 안 되면, 내려받은 설치 파일이 있는 폴더를 열어 직접 실행하게 한다
@@ -216,7 +238,7 @@ else {
       log('error: ' + (err.message || err));
       if (!String(err.message).startsWith('MANUAL|')) throw new Error(String(err.message || err) + '|LOG|' + logFile());
       throw err;
-    } finally { updating = false; }
+    } finally { updating = false; updateCancel = null; }
   });
   // 저장 완료 창: 저장 대화상자에서 고른 경로를 잡아 실제로 끝난 저장만 렌더러에 알린다 (취소·실패는 알리지 않음)
   const saved = [];                                             // 방금 저장된 경로(최근 20개) - 열기 요청은 여기 있는 것만 허용
@@ -288,54 +310,64 @@ else {
     if (!n.w.isDestroyed()) n.w.destroy();                      // 대기 중인 open-in-new-window 는 「새 창이 닫혔습니다」로 끝난다
     return true;
   });
-  // 인쇄: 숨은 창에 PDF 를 메모리에서 바로 띄워(임시 파일 없음, app://printjob/<토큰>.pdf 로 내보냄) 시스템 인쇄 창을 연다.
-  // 결과는 {status:'printed'|'cancelled'|'failed', reason} 로 돌려주고, 끝나면 숨은 창을 파괴한다. 동시에 한 건만.
-  const PRINT_LOAD_MS = 60000;                                  // 숨은 창이 PDF 를 불러오기를 기다리는 최대 시간
-  const printJobs = new Map();                                  // 토큰 → PDF 바이트(Buffer)
-  let printBusy = false;
-  ipcMain.handle('print-pdf', async (e, bytes) => {
+  // 인쇄: Windows 인쇄 창은 미리보기를 지원하지 않아 쓰지 않는다. 화면(렌더러)이 고른 프린터로, 쪽 그림을 숨은 창에 띄워 바로 인쇄한다.
+  // 그림은 메모리에만 두고 app://printjob/<토큰>/ 로 내보낸다(임시 파일 없음). 결과는 {status:'printed'|'cancelled'|'failed', reason}. 동시에 한 건만.
+  const PRINT_LOAD_MS = 60000;                                  // 숨은 창이 그림을 불러오기를 기다리는 최대 시간
+  const printJobs = new Map();                                  // 토큰 → { html, pages: Buffer[] }
+  let printing = null;                                          // { from, cancel }
+  const trusted = e => {
     const from = BrowserWindow.fromWebContents(e.sender);
     if (!from || !wins.has(from) || !String(e.senderFrame?.url || '').startsWith('app://pdf/')) throw new Error('허용되지 않은 요청');
-    if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error('문서 데이터가 비어 있습니다');
-    if (bytes.length > MAX_PRINT_BYTES) throw new Error('문서가 너무 커서 인쇄할 수 없습니다');
-    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
-    if (buf.subarray(0, 1024).indexOf('%PDF-') < 0) throw new Error('PDF 파일이 아닙니다');
-    if (printBusy) throw new Error('이미 인쇄 중입니다');
-    printBusy = true;
+    return from;
+  };
+  ipcMain.handle('list-printers', async e => {
+    trusted(e);
+    return (await e.sender.getPrintersAsync()).map(p => ({ name: p.name, displayName: p.displayName, isDefault: !!p.isDefault }));
+  });
+  ipcMain.handle('cancel-print', e => { const from = trusted(e); if (printing?.from === from) printing.cancel(); });
+  ipcMain.handle('print-pages', async (e, job) => {
+    const from = trusted(e);
+    const { pages, widthMm, heightMm, deviceName, copies, duplexMode, color } = job || {};
+    if (!Array.isArray(pages) || !pages.length || !pages.every(p => p instanceof Uint8Array && p.length)) throw new Error('인쇄할 쪽이 없습니다');
+    if (pages.reduce((n, p) => n + p.length, 0) > MAX_PRINT_BYTES) throw new Error('문서가 너무 커서 인쇄할 수 없습니다. 쪽 범위를 나눠 주세요');
+    if (!(widthMm > 10 && widthMm < 2000 && heightMm > 10 && heightMm < 2000)) throw new Error('용지 크기가 올바르지 않습니다');
+    if (printing) throw new Error('이미 인쇄 중입니다');
+    let pw = null, finish = null;
+    const done = new Promise(res => { finish = res; });
+    printing = { from, cancel: () => finish({ status: 'cancelled' }) };
+    const onFromClosed = () => finish({ status: 'cancelled' });
     const token = require('crypto').randomUUID();
-    let pw = null, onFromClosed = null;
     try {
-      printJobs.set(token, buf);
-      pw = new BrowserWindow({ show: false, width: 900, height: 1200, webPreferences: { plugins: true, sandbox: true, contextIsolation: true, nodeIntegration: false } });   // plugins 는 이 숨은 창에만 켠다
+      const imgs = pages.map((_, i) => `<img src="${token}/${i}.jpg">`).join('');
+      const html = `<!doctype html><meta charset="utf-8"><style>@page{size:${widthMm}mm ${heightMm}mm;margin:0}html,body{margin:0;padding:0}` +
+        `img{display:block;width:${widthMm}mm;height:${heightMm - 0.5}mm;object-fit:contain;break-after:page}img:last-child{break-after:auto}</style>${imgs}`;
+      printJobs.set(token, { html, pages: pages.map(p => Buffer.from(p.buffer, p.byteOffset, p.length)) });
+      from.once('closed', onFromClosed);
+      pw = new BrowserWindow({ show: false, width: 900, height: 1200, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } });
       const win = pw;
-      onFromClosed = () => { if (!win.isDestroyed()) win.destroy(); };
-      from.once('closed', onFromClosed);                          // 보낸 창이 닫히면 숨은 창도 정리
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       win.webContents.on('will-navigate', ev => ev.preventDefault());
-      const loaded = new Promise((resolve, reject) => {
-        const to = setTimeout(() => reject(new Error('PDF 를 불러오는 데 시간이 너무 오래 걸립니다')), PRINT_LOAD_MS);
-        win.webContents.once('did-finish-load', () => { clearTimeout(to); resolve(); });
-        win.webContents.once('did-fail-load', (_ev, code, desc) => { clearTimeout(to); reject(new Error('PDF 를 불러오지 못했습니다 (' + desc + ')')); });
-        win.once('closed', () => { clearTimeout(to); reject(new Error('인쇄 창이 닫혔습니다')); });
+      const timer = setTimeout(() => finish({ status: 'failed', reason: '쪽을 불러오는 데 시간이 너무 오래 걸립니다' }), PRINT_LOAD_MS);
+      win.webContents.once('did-fail-load', (_ev, code, desc) => finish({ status: 'failed', reason: '쪽을 불러오지 못했습니다 (' + desc + ')' }));
+      win.webContents.once('did-finish-load', () => {           // 그림까지 모두 읽힌 뒤에 불린다
+        clearTimeout(timer);
+        win.webContents.print({
+          silent: true, deviceName: String(deviceName || ''), copies: Math.max(1, Math.min(99, copies | 0 || 1)), collate: true,
+          duplexMode: ['simplex', 'longEdge', 'shortEdge'].includes(duplexMode) ? duplexMode : 'simplex', color: !!color, printBackground: true,
+          margins: { marginType: 'none' }, pageSize: { width: Math.round(widthMm * 1000), height: Math.round(heightMm * 1000) },
+        }, (success, reason) => finish(success ? { status: 'printed' } : { status: /cancel/i.test(String(reason)) ? 'cancelled' : 'failed', reason: String(reason || '') }));
       });
-      win.loadURL('app://printjob/' + token + '.pdf').catch(() => {});   // 실패는 did-fail-load 로 처리
-      await loaded;
-      await wait(500);                                          // 내장 PDF 뷰어가 첫 화면을 그릴 시간
-      if (win.isDestroyed()) throw new Error('인쇄 창이 닫혔습니다');
-      return await new Promise(resolve => {
-        win.once('closed', () => resolve({ status: 'failed', reason: '인쇄 창이 닫혔습니다' }));   // print 콜백이 안 불린 채 창이 파괴돼도 끝나게
-        win.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
-          if (success) resolve({ status: 'printed' });
-          else resolve({ status: /cancel/i.test(String(reason)) ? 'cancelled' : 'failed', reason: String(reason || '') });
-        });
-      });
+      win.loadURL('app://printjob/' + token + '.html').catch(() => {});   // 실패는 did-fail-load 로 처리
+      const r = await done;
+      clearTimeout(timer);
+      return r;
     } catch (err) {
       return { status: 'failed', reason: String(err.message || err) };
     } finally {
-      if (onFromClosed) from.removeListener('closed', onFromClosed);
+      from.removeListener('closed', onFromClosed);
       printJobs.delete(token);
       if (pw && !pw.isDestroyed()) pw.destroy();
-      printBusy = false;
+      printing = null;
     }
   });
   app.setAppUserModelId('kim.glory.pdfgongjakso');
@@ -343,9 +375,12 @@ else {
     Menu.setApplicationMenu(null);
     protocol.handle('app', async req => {
       const u0 = new URL(req.url);
-      if (u0.host === 'printjob') {                             // 인쇄 중인 PDF(메모리): 토큰을 아는 요청에만, 인쇄가 끝나면 사라진다
-        const b = printJobs.get(u0.pathname.replace(/^\//, '').replace(/\.pdf$/, ''));
-        return b ? new Response(b, { headers: { 'content-type': 'application/pdf' } }) : new Response('Not found', { status: 404 });
+      if (u0.host === 'printjob') {                             // 인쇄 중인 쪽(메모리): 토큰을 아는 요청에만, 인쇄가 끝나면 사라진다
+        const [head, file] = u0.pathname.replace(/^\//, '').split('/');
+        const job = printJobs.get(head.replace(/\.html$/, ''));
+        if (job && !file) return new Response(job.html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+        const img = job && job.pages[parseInt(file, 10)];
+        return img ? new Response(img, { headers: { 'content-type': 'image/jpeg' } }) : new Response('Not found', { status: 404 });
       }
       let rel = decodeURIComponent(u0.pathname);
       if (rel === '/' || rel === '') rel = '/index.html';

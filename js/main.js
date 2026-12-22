@@ -167,7 +167,7 @@ async function moveToNewWindow(id) {
   if (!docs.includes(rec)) return;                       // 확인창이 떠 있는 사이 탭이 닫힌 경우
   if (id === activeId) stashActive();
   if (jobOf(id)) { toast(`「${rec.name}」${josa(rec.name, '은', '는')} 문자 인식이 시작되어 옮기지 않았습니다`, 'err'); return; }
-  const b = busy('새 창으로 보내는 중…');
+  const b = busy('새 창으로 보내는 중…', { cancellable: true });
   try {
     const dirty = isDirty(rec);
     let bytes;

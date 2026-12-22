@@ -270,9 +270,11 @@ export async function imagesDialog(initial = []) {
       append ? h('label', { class: 'chk' }, append, '지금 열려 있는 문서 뒤에 이어 붙이기') : null],
     actions: [{ label: '취소' }, {
       label: 'PDF 만들기', kind: 'primary', icon: 'file', id: 'PDF 만들기', run: async () => {
-        const b = busy('PDF를 만드는 중…');
+        const b = busy('PDF를 만드는 중…', { cancellable: true });
+        const stop = () => { if (b.cancelled) throw new Error('취소되었습니다'); };
         try {
-          const bytes = await core.imagesToPdf(items, { size: size.get(), margin: 28, quality: +q.value }, (p, t) => b.set(t, p));
+          const bytes = await core.imagesToPdf(items, { size: size.get(), margin: 28, quality: +q.value }, (p, t) => { stop(); b.set(t, p); });
+          stop();
           const name = (items.length === 1 ? baseName(items[0].file.name) : '사진모음') + '.pdf';
           items.forEach(i => URL.revokeObjectURL(i.url));
           if (append?.checked) { const cur = await D.flush(); await D.applyBytes(await core.mergePdfs([cur, bytes])); }
@@ -320,10 +322,12 @@ export async function mergeDialog(initial = []) {
       h('label', { class: 'chk' }, dedupe, '합친 뒤 중복된 쪽 찾아서 지우기 (같은 쪽이 여러 파일에 들어 있을 때)')],
     actions: [{ label: '취소' }, {
       label: '결합하기', kind: 'primary', icon: 'merge', run: async () => {
-        const b = busy('PDF를 합치는 중…');
+        const b = busy('PDF를 합치는 중…', { cancellable: true });
+        const stop = () => { if (b.cancelled) throw new Error('취소되었습니다'); };
         try {
           const cur = S.pdf ? await D.currentBytes() : null;
-          const bytes = await core.mergePdfs(items.map(i => i.cur ? cur : i.bytes));
+          const bytes = await core.mergePdfs(items.map(i => i.cur ? cur : i.bytes), (p, t) => { stop(); b.set(t, p); });
+          stop();
           if (S.pdf) { await D.flush(); await D.applyBytes(bytes); } else await S.openBytes(bytes, '결합본.pdf');
           toast(`${items.length}개 파일을 합쳤습니다`, 'ok');
           if (dedupe.checked) setTimeout(() => import('./dup.js').then(x => x.duplicatePagesDialog({ fromMerge: true })), 200);
@@ -355,6 +359,7 @@ export async function compressDialog() {
         try {
           const v = lv.get();
           res = v === 'light' ? await core.optimize(S.bytes) : await core.rasterRebuild(S.bytes, S.pdf, v === 'mid' ? { scale: 1.35, quality: 0.62 } : { scale: 1.0, quality: 0.45 }, (p, t) => { b.set(t, p); return b.stopped ? 'stop' : !b.cancelled; });
+          if (b.cancelled) throw new Error('취소되었습니다');
         } catch (e) { err(e); return false; } finally { b.close(); }
         if (res.length >= before) { toast('이미 충분히 최적화되어 더 줄일 수 없습니다. 다른 단계를 선택해 보세요.', 'err'); return false; }
         await D.applyBytes(res);
@@ -482,6 +487,7 @@ export async function cleanDialog() {
         try {
           const m = mode.get(), s = +str.value;
           const bytes = await core.rasterRebuild(S.bytes, S.pdf, { indices: idx, scale: 2, quality: 0.85, filter: cv => core.cleanCanvas(cv, { mode: m, strength: s }) }, (p, t) => { b.set(t, p); return b.stopped ? 'stop' : !b.cancelled; });
+          if (b.cancelled) throw new Error('취소되었습니다');
           await D.applyBytes(bytes);
           toast('배경을 정리했습니다', 'ok');
         } catch (e) { err(e); return false; } finally { b.close(); }
@@ -504,14 +510,22 @@ export async function extractDialog() {
       label: '추출하여 저장', kind: 'primary', icon: 'extract', run: async () => {
         const idx = parseRange(range.value, S.n);
         if (!idx) { toast(`페이지 범위를 확인해 주세요 (1~${S.n})`, 'err'); range.focus(); return false; }
-        const b = busy('추출하는 중…');
+        const b = busy('추출하는 중…', { cancellable: true });
+        const stop = () => { if (b.cancelled) throw new Error('취소되었습니다'); };
         try {
           const src = await D.currentBytes();
+          stop();
           if (split.checked && idx.length > 1) {
             const z = new window.JSZip();
-            for (const [n, i] of idx.entries()) { b.set(`${n + 1} / ${idx.length}`, n / idx.length); z.file(`${baseName(S.name)}_${i + 1}쪽.pdf`, await core.extractPages(src, [i])); }
-            download(await z.generateAsync({ type: 'blob', compression: 'STORE' }), baseName(S.name) + '_분할.zip');
-          } else download(await core.extractPages(src, idx), D.safeName('_추출'), 'application/pdf');
+            for (const [n, i] of idx.entries()) { stop(); b.set(`${n + 1} / ${idx.length}`, n / idx.length); z.file(`${baseName(S.name)}_${i + 1}쪽.pdf`, await core.extractPages(src, [i])); }
+            const zip = await z.generateAsync({ type: 'blob', compression: 'STORE' });
+            stop();
+            download(zip, baseName(S.name) + '_분할.zip');
+          } else {
+            const out = await core.extractPages(src, idx);
+            stop();
+            download(out, D.safeName('_추출'), 'application/pdf');
+          }
           toast(`${idx.length}쪽을 저장했습니다`, 'ok');
         } catch (e) { err(e); return false; } finally { b.close(); }
       },

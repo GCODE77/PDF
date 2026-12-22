@@ -56,7 +56,8 @@ export function busy(msg = '처리 중…', opts = {}) {
   const info = h('div', { class: 'binfo' });
   const cnt = h('div', { class: 'bcount', hidden: true });
   const stopBtn = opts.stoppable ? h('button', { class: 'btn primary small', title: '지금까지 처리한 것까지만 결과로 씁니다', onclick: () => { api.stopped = true; stopBtn.disabled = true; txt.textContent = '중지하는 중… 지금까지 한 것을 정리합니다'; } }, '중지 · 지금까지 것 적용') : null;
-  const cancel = h('button', { class: 'btn ghost', onclick: () => { api.cancelled = true; cancel.disabled = true; if (stopBtn) stopBtn.disabled = true; txt.textContent = '취소하는 중…'; } }, opts.stoppable ? '취소 (결과 버림)' : '취소');
+  // 취소 버튼은 실제로 취소를 처리하는 호출(cancellable·stoppable·onCancel)에만 보인다
+  const cancel = h('button', { class: 'btn ghost', hidden: !(opts.cancellable || opts.stoppable || opts.onCancel), onclick: () => { api.cancelled = true; opts.onCancel?.(); cancel.disabled = true; if (stopBtn) stopBtn.disabled = true; txt.textContent = '취소하는 중…'; } }, opts.stoppable ? '취소 (결과 버림)' : '취소');
   const box = h('div', { class: 'busybox', role: 'status', 'aria-live': 'polite' }, h('div', { class: 'spin' }), txt, cnt, bar, info, h('div', { class: 'btnrow center' }, stopBtn, cancel));
   root.replaceChildren(box);
   root.hidden = false;

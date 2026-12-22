@@ -1,7 +1,7 @@
 // 새 버전 확인 · 알림 · 업데이트 (© 2026 GLORY KIM)
 import { S, $, h, toast, busy, icon, modal } from './state.js';
 
-export const VERSION = '2.1.1';
+export const VERSION = '2.1.2';
 const REMOTE = 'https://gcode77.github.io/PDF/version.json';
 const RELEASES = 'https://github.com/GCODE77/PDF/releases/latest';
 const isDesktopApp = !!window.electronAPI;
@@ -43,11 +43,14 @@ function updateFailed(v, raw) {
 let progressBound = false;
 async function applyUpdate(v) {
   if (isDesktopApp) {
-    const b = busy('새 버전을 내려받는 중… 완료되면 자동으로 설치됩니다');
+    const b = busy('새 버전을 내려받는 중… 완료되면 자동으로 설치됩니다', { onCancel: () => window.electronAPI.cancelUpdate?.() });
     if (!progressBound) { progressBound = true; window.electronAPI.onUpdateProgress?.(p => window.__updProgress?.(p)); }
     window.__updProgress = p => b.set(null, p);
-    try { await window.electronAPI.installUpdate(v.setup); }
-    catch (e) { b.close(); updateFailed(v, e); }
+    try {
+      const r = await window.electronAPI.installUpdate(v.setup);
+      // 저장 안 한 문서가 있어 종료를 취소해도 화면이 막히지 않게 진행창을 닫는다
+      b.close(); toast(r?.cancelled ? '업데이트를 취소했습니다' : '설치 프로그램을 실행했습니다. 열려 있는 문서를 저장한 뒤 앱을 닫아 주세요');
+    } catch (e) { b.close(); updateFailed(v, e); }
   } else if (onPages) { toast('새 버전을 불러옵니다…'); setTimeout(refreshWebApp, 400); }
   else window.open(RELEASES, '_blank');     // 압축파일(ZIP)로 쓰는 경우: 새 파일 받기
 }

@@ -446,19 +446,9 @@ export async function printDialog() {
   }
 
   // ======================= 인쇄 · 저장 =======================
-  // 설치 앱(electronAPI.printPdf)이면 메인 프로세스가 직접 인쇄한다. 성공·취소는 거기서 끝, 실패하면 아래 iframe 방식으로 되돌아간다
+  // 설치 앱이면 앱 안에서 프린터를 골라 바로 인쇄한다(Windows 인쇄 창은 미리보기를 지원하지 않아 쓰지 않는다). 웹은 iframe 방식
   const printBytes = async (data, label) => {
-    if (window.electronAPI?.printPdf) {
-      const bz = busy('인쇄 창을 여는 중… (인쇄 창이 뜨지 않으면 작업 표시줄을 확인하세요)', { stoppable: false });
-      try { const rb = document.querySelector('#busy .btnrow'); if (rb) rb.style.display = 'none'; } catch { /* 표시만 */ }
-      try {
-        const r = await window.electronAPI.printPdf(data instanceof Uint8Array ? data : new Uint8Array(data));
-        if (r?.status === 'printed') { toast('인쇄를 보냈습니다'); return; }
-        if (r?.status === 'cancelled') { toast('인쇄를 취소했습니다'); return; }
-        console.warn('설치 앱 인쇄 실패, 브라우저 인쇄로 대체합니다', r?.reason);
-      } catch (e) { console.warn('설치 앱 인쇄 실패, 브라우저 인쇄로 대체합니다', e); }
-      finally { bz.close(); }
-    }
+    if (window.electronAPI?.printPages) return (await import('./printnative.js')).printViaApp(data);
     const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }));
     const fr = h('iframe', { src: url, style: { position: 'fixed', right: 0, bottom: 0, width: '1px', height: '1px', border: 0, opacity: 0 } });
     document.body.append(fr);
@@ -466,7 +456,7 @@ export async function printDialog() {
     toast(label || '인쇄 창에서 배율 100%(실제 크기)와 용지 크기를 확인하세요');
   };
   const buildAll = async title => {
-    const bz = busy(title, { stoppable: false });
+    const bz = busy(title, { cancellable: true });
     try {
       const r = await buildPrintCopy(getSrc(norm.annots), { ...norm, name: name0 }, {
         isCancelled: () => bz.cancelled,

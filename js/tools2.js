@@ -381,15 +381,17 @@ export async function redactSearchDialog() {
         checks.forEach((c, i) => { if (c.querySelector('input').checked) res.push(new RegExp(PRESETS[i][2], 'g')); });
         if (!res.length) { toast('지울 단어를 입력하거나 항목을 골라 주세요', 'err'); return false; }
         const mz = cover.mosaic();
-        const bz = busy('글자를 찾는 중…');
+        const bz = busy('글자를 찾는 중…', { cancellable: true });
         try {
           // 굽지 않은 원본 글자 층에서 찾는다 (이미 지정한 교정·편집은 그대로 둔다)
           const lib = await D.getPdfjs();
           const found = [];
           for (let i = 0; i < S.n; i++) {
+            if (bz.cancelled) throw new Error('취소되었습니다');
             bz.set?.(`${i + 1} / ${S.n} 쪽`, i / S.n);
             for (const [x, y, w, hh, sz] of await findRedactBoxes(await S.pdf.getPage(i + 1), lib, res, S.pdf, i + 1)) found.push([i, x, y, w, hh, sz]);
           }
+          if (bz.cancelled) throw new Error('취소되었습니다');
           const inside = (i, x, y, w, hh) => (S.overlays[i] || []).some(o => o.type === 'redact' && o.x <= x + 0.01 && o.y <= y + 0.01 && o.x + o.w >= x + w - 0.01 && o.y + o.h >= y + hh - 0.01);
           const add = found.filter(f => !inside(...f));
           if (add.length) {
@@ -441,16 +443,17 @@ export async function redactApplyDialog() {
       mosN ? h('p', { class: 'muted' }, MOSAIC_NOTE) : null],
     actions: [{ label: '취소' }, {
       label: '교정 적용', kind: 'primary', run: async () => {
-        const bz = busy('교정하는 중…');
+        const bz = busy('교정하는 중…', { cancellable: true });
+        const cancelled = () => bz.cancelled;
         try {
-          const prog = (i, n) => bz.set(`${i + 1} / ${n} 쪽`, i / n);
+          const prog = (i, n) => { if (bz.cancelled) throw new Error('취소되었습니다'); bz.set(`${i + 1} / ${n} 쪽`, i / n); };
           if (mode.get() === 'img') {
-            await D.bake(pagesWith, prog);
+            await D.bake(pagesWith, prog, { cancelled });
             toast('교정을 적용했습니다. 저장하면 지운 내용은 파일에서 복구할 수 없습니다', 'ok');
           } else {
             // 「글자만 제거」: 상자 아래에 주석(메모·글상자)·양식 칸이 있으면 그 내용은 글자 제거로 지워지지 않으므로 그 쪽만 그림으로 바꾼다
             const force = await pagesWithAnnotUnderBox(pagesWith);
-            await D.bake(force, prog, { boxText: true });
+            await D.bake(force, prog, { boxText: true, cancelled });
             toast(force.length ? `교정을 적용했습니다. 상자 아래에 주석·양식 칸이 있던 ${force.map(i => i + 1).join(', ')}쪽은 그림으로 바꿨습니다` : '교정을 적용했습니다 (글자만 제거: 일부 글자는 남을 수 있습니다)', 'ok');
           }
         } catch (e) { err(e); return false; } finally { bz.close(); }
@@ -566,17 +569,9 @@ export async function printDocLegacy() {
       toast('이 기기는 바로 인쇄할 수 없어 PDF 를 저장·공유합니다. 열린 창에서 프린터 앱을 고르세요');
       return;
     }
-    if (window.electronAPI?.printPdf) {                         // 설치 앱: 메인 프로세스가 직접 인쇄. 성공·취소는 여기서 끝, 실패하면 아래 iframe 방식으로
+    if (window.electronAPI?.printPages) {                        // 설치 앱: 앱 안에서 프린터를 골라 바로 인쇄
       bz.close();
-      const bz2 = busy('인쇄 창을 여는 중… (인쇄 창이 뜨지 않으면 작업 표시줄을 확인하세요)');
-      try { const rb = document.querySelector('#busy .btnrow'); if (rb) rb.style.display = 'none'; } catch { /* 표시만 */ }
-      try {
-        const r = await window.electronAPI.printPdf(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-        if (r?.status === 'printed') { toast('인쇄를 보냈습니다'); return; }
-        if (r?.status === 'cancelled') { toast('인쇄를 취소했습니다'); return; }
-        console.warn('설치 앱 인쇄 실패, 브라우저 인쇄로 대체합니다', r?.reason);
-      } catch (e) { console.warn('설치 앱 인쇄 실패, 브라우저 인쇄로 대체합니다', e); }
-      finally { bz2.close(); }
+      return (await import('./printnative.js')).printViaApp(bytes);
     }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
     const fr = h('iframe', { src: url, style: { position: 'fixed', right: 0, bottom: 0, width: '1px', height: '1px', border: 0, opacity: 0 } });

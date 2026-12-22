@@ -288,9 +288,10 @@ export async function applyPlan(bytes, plan) {
 
 export const extractPages = (bytes, idxs) => applyPlan(bytes, idxs.map(src => ({ src, rot: 0 })));
 
-export async function mergePdfs(list) {
+export async function mergePdfs(list, prog) {      // prog 가 예외를 던지면 거기서 중단한다(취소)
   const out = await PDFDocument.create();
-  for (const b of list) {
+  for (const [n, b] of list.entries()) {
+    if (prog) { prog(n / list.length, `${n + 1} / ${list.length}개 파일을 합치는 중…`); await new Promise(r => setTimeout(r)); }
     const d = await PDFDocument.load(b);
     detachPageLinks(d);
     const start = out.getPageCount();

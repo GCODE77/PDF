@@ -27,7 +27,11 @@ export async function openPdfjs(bytes, password) {
 }
 
 function askPassword(wrong) {
-  return new Promise(res => {
+  // 진행창(#busy)이 입력창보다 위에 있으므로 암호를 묻는 동안 숨긴다
+  const bz = document.querySelector('#busy'), shown = !bz.hidden;
+  bz.hidden = true;
+  return new Promise(done_ => {
+    const res = v => { bz.hidden = !(shown && bz.childElementCount); done_(v); };
     const inp = h('input', { type: 'password', class: 'inp', autocomplete: 'off', placeholder: '비밀번호', autofocus: true });
     let done = false;
     const m = modal({
@@ -69,11 +73,11 @@ export async function openFromBytes(bytes, name) {
   }
   const tail = new TextDecoder('latin1').decode(bytes.subarray(Math.max(0, bytes.length - 65536)));
   if (pw !== undefined || /\/Encrypt\s/.test(tail)) {
-    const b = busy('암호를 해제한 사본을 만드는 중…');
+    const b = busy('암호를 해제한 사본을 만드는 중…', { cancellable: true });
     try {
       bytes = await core.rasterRebuild(bytes, pdf, { scale: 2, quality: 0.9 }, (p, t) => { b.set(t, p); return !b.cancelled; });
-    } finally { b.close(); }
-    killPdf(pdf);
+      if (b.cancelled) throw new Error('취소되었습니다');
+    } finally { b.close(); killPdf(pdf); }
     S.hist = []; S.fut = []; S.overlays = {}; S.dirty = true;
     await loadBytes(bytes, name);
     toast('암호를 해제한 사본으로 열었습니다. 글자 선택이 필요하면 「문자 인식(OCR)」을 사용하세요.', 'ok');
@@ -161,6 +165,7 @@ export async function bake(raster, onProg, opts) {
   await stopOcrForRedact();                 // 잠금을 기다리기 전에 OCR 취소 표시부터 (넣는 중인 결과를 버리게)
   return withDocLock(S.docId?.(), async () => {
     const b = await flattenAll(S.bytes, S.overlays, S.imgs, raster, onProg, opts);
+    if (opts?.cancelled?.()) throw new Error('취소되었습니다');     // 적용 전에 취소했으면 결과를 버린다
     await applyBytes(b);
     return b;
   });

@@ -423,7 +423,7 @@ export async function splitDialog() {
     const mb = Number(sizeIn.value);
     if (!(mb > 0)) { apply(fail('최대 용량(MB)을 0보다 크게 입력해 주세요')); render(); return; }
     const limit = Math.round(mb * 1048576);
-    const bz = busy('용량에 맞춰 나누는 중…');
+    const bz = busy('용량에 맞춰 나누는 중…', { cancellable: true });
     let last = null;
     try {
       const sp = await getSplitter();
@@ -438,6 +438,7 @@ export async function splitDialog() {
         onAccept: (g, size) => { nk.set(last.k, last.u); na.set(last.k, size); },
         onProgress: (done, tot, saves) => bz.set(`${done} / ${tot}쪽 확인 · 저장 시도 ${saves}회`, done / tot),
       });
+      if (bz.cancelled) throw new Error('__cancel__');
       const ms = performance.now() - t0;
       apply(r);
       nk.forEach((v, k) => keep.set(k, v)); na.forEach((v, k) => actual.set(k, v));
@@ -474,18 +475,21 @@ export async function splitDialog() {
         const v = validateGroups(st.groups, n, { skip: [...st.skip] });
         if (!v.ok) { toast(v.error, 'err'); return false; }
         const nm = names(), total = st.groups.length;
-        const bz = busy('나누는 중…');
+        const bz = busy('나누는 중…', { cancellable: true });
         try {
           const sp = await getSplitter();
           const z = new window.JSZip();
           for (let i = 0; i < total; i++) {
+            await new Promise(r => setTimeout(r));     // 「취소」를 누를 틈
             if (bz.cancelled) { toast('저장을 취소했습니다'); return false; }
             bz.set(`${i + 1} / ${total}개 파일을 만드는 중…`, i / total);
             const g = st.groups[i];
             z.file(nm[i], keep.get(key(g)) || await sp.save(g));
           }
           bz.set('ZIP으로 묶는 중…', 0.99);
-          download(await z.generateAsync({ type: 'blob', compression: 'STORE' }), base + '_나눔.zip');
+          const zip = await z.generateAsync({ type: 'blob', compression: 'STORE' });
+          if (bz.cancelled) { toast('저장을 취소했습니다'); return false; }
+          download(zip, base + '_나눔.zip');
           toast(`${total}개 파일로 나눴습니다`, 'ok');
         } catch (e) { T.err(e); return false; } finally { bz.close(); }
       },

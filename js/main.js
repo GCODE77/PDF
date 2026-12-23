@@ -1,5 +1,5 @@
 // 앱 진입점: 화면 전환 · 툴바 · 홈 카드 · 저장 · 파일 열기
-import { S, $, $$, h, icon, on, emit, toast, busy, modal, pickFiles, readBytes, download, savedDialog } from './state.js';
+import { S, $, $$, h, icon, on, emit, toast, busy, modal, pickFiles, readBytes, download, downloadDone } from './state.js';
 import * as D from './doc.js';
 import * as core from './pdfcore.js';
 import { initJobsUI, jobOf, jobPct, anyActive } from './ocrjob.js';
@@ -36,29 +36,29 @@ S.applyToDoc = (docId, fn, opt = {}) => D.withDocLock(docId, async () => {
   const rec = docs.find(d => d.id === docId);
   if (!rec) throw new Error('작업하던 문서가 닫혀서 결과를 넣지 못했습니다 (임시저장은 남아 있습니다)');
   const changed = '작업하는 동안 쪽 구성이 바뀌어 자동으로 넣지 못했습니다. 다시 시작하면 임시저장에서 이어서 합니다';
+  // 결과(OCR 의 보이지 않는 글자)는 문서 바이트에만 넣고 편집 개체는 그대로 둔다(작업 중 추가한 개체가 지워지지 않게)
+  if (D.hasRedact(docId === activeId ? S.overlays : rec.overlays)) {   // 교정 예약이 있는 문서: 그 문서의 글자 인식을 취소 (fn 이 취소를 알아채고 멈춘다)
+    const J = await import('./ocrjob.js');
+    J.cancelForRedact(docId);
+  }
   if (docId === activeId) {
-    await D.flush();
     if (opt.pages && S.n !== opt.pages) throw new Error(changed);
     const base = S.bytes;
     const nb = await fn(base);
     opt.guard?.();
     if (activeId !== docId || S.bytes !== base) throw new Error(changed);
-    await D.applyBytes(nb);
+    await D.commitEditing();                  // 화면을 다시 그리면 입력칸이 사라지므로 먼저 확정
+    if (activeId !== docId || S.bytes !== base) throw new Error(changed);
+    await D.applyBytes(nb, { keepOverlays: true });
     return;
   }
-  if (D.hasRedact(rec.overlays)) {      // 교정 예약이 있는 문서: 굽기 전에 그 문서의 글자 인식을 취소 (fn 이 취소를 알아채고 멈춘다)
-    const J = await import('./ocrjob.js');
-    J.cancelForRedact(docId);
-  }
-  const base = rec.bytes, baseOv = rec.overlays;
-  let bytes = base;
-  if (baseOv && Object.values(baseOv).some(l => l.length)) bytes = await D.flattenAll(base, baseOv, rec.imgs);
-  if (opt.pages && (await window.PDFLib.PDFDocument.load(bytes)).getPageCount() !== opt.pages) throw new Error(changed);
-  const nb = await fn(bytes);
+  const base = rec.bytes;
+  if (opt.pages && (await window.PDFLib.PDFDocument.load(base)).getPageCount() !== opt.pages) throw new Error(changed);
+  const nb = await fn(base);
   opt.guard?.();
-  if (activeId === docId || !docs.includes(rec) || rec.bytes !== base || rec.overlays !== baseOv) throw new Error(changed);
+  if (activeId === docId || !docs.includes(rec) || rec.bytes !== base) throw new Error(changed);
   rec.hist.push({ bytes: rec.bytes, ov: JSON.stringify(rec.overlays) });
-  rec.bytes = nb; rec.overlays = {}; rec.fut = []; rec.dirty = true;
+  rec.bytes = nb; rec.fut = []; rec.dirty = true;
   renderTabs();
 });
 function stashActive() {
@@ -115,7 +115,7 @@ async function switchTo(id) {
   const b = busy('문서를 여는 중…');
   try {
     await D.openFromBytes(rec.bytes, rec.name);
-    S.overlays = rec.overlays; S.imgs = rec.imgs; S.hist = rec.hist; S.fut = rec.fut; S.dirty = rec.dirty;
+    S.overlays = rec.overlays; S.imgs = rec.imgs; S.hist = rec.hist; S.fut = rec.fut; S.dirty = rec.dirty; S.locked = !!rec.locked;
     activeId = id;
     showEditor();
     for (let i = 0; i < 100 && $$('#pages .page').length !== S.n; i++) await new Promise(r => setTimeout(r, 30));
@@ -176,7 +176,7 @@ async function moveToNewWindow(id) {
     if (b.cancelled) { toast('취소했습니다. 원래 탭은 그대로입니다'); return; }
     if (jobOf(id)) { toast('문자 인식이 시작되어 옮기지 않았습니다', 'err'); return; }
     b.set('새 창이 문서를 받기를 기다리는 중… (최대 약 15초, 취소하면 원래 탭은 그대로 둡니다)');
-    if (!(await WL.sendDoc(rec.name, bytes, dirty, { cancelled: () => b.cancelled }))) return;
+    if (!(await WL.sendDoc(rec.name, bytes, dirty, { cancelled: () => b.cancelled, locked: !!rec.locked }))) return;
     await closeTab(id, true);
     toast('새 창으로 옮겼습니다' + (lines.length ? '. ' + lines.join(' ') : ''), 'ok');
   } catch (e) { toast(e.message || '새 창으로 옮기지 못했습니다', 'err'); }
@@ -199,17 +199,18 @@ async function closeTab(id, force) {
   showHome(false);
 }
 
-S.openBytes = async (bytes, name) => {
+S.openBytes = async (bytes, name, { locked = false } = {}) => {
   if (docs.length >= MAX_TABS) { toast(`탭은 최대 ${MAX_TABS}개까지 열 수 있습니다. 쓰지 않는 탭을 닫아 주세요`, 'err'); return false; }
   stashActive();
   const b = busy('문서를 여는 중…');
   try {
     const ok = await D.openFromBytes(bytes, name);
     if (ok) {
-      const rec = { id: ++tabSeq, name: S.name, bytes: S.bytes, overlays: S.overlays, imgs: S.imgs, hist: S.hist, fut: S.fut, dirty: S.dirty, page: 1 };
+      if (locked) S.locked = true;             // 다른 창에서 옮겨 온 암호 해제 사본
+      const rec = { locked: !!S.locked, id: ++tabSeq, name: S.name, bytes: S.bytes, overlays: S.overlays, imgs: S.imgs, hist: S.hist, fut: S.fut, dirty: S.dirty, page: 1 };
       docs.push(rec); activeId = rec.id;
       showEditor();
-      R.addRecent(S.name, S.bytes, S.pdf).then(() => home.refresh());
+      if (!rec.locked) R.addRecent(S.name, S.bytes, S.pdf).then(() => home.refresh());
     }
     return ok;
   } catch (e) { toast(e.message || 'PDF를 열 수 없습니다', 'err'); return false; }
@@ -222,17 +223,34 @@ async function openPicker() {
 S.ensureDoc = async () => { await openPicker(); return !!S.pdf; };
 
 // ---------- 저장 · 공유 ----------
+// 저장을 시작할 때의 문서 상태 표시. 글자 상자의 화면 크기(w·h)처럼 다시 그릴 때만 바뀌는 값은 뺀다
+const ovMark = ov => JSON.stringify(Object.entries(ov || {}).filter(([, l]) => l.length), (k, v) => (v && v.type === 'text' ? { ...v, w: 0, h: 0, _rb: undefined, _fresh: undefined } : v));
+async function onSaved(how, { id, bytes0, mark, bytes, name, locked }) {
+  if (how === 'cancelled') { toast('저장을 취소했습니다. 저장하지 않은 상태로 둡니다'); return; }
+  if (how === 'interrupted') return;                      // 안내는 저장 쪽에서 냈다
+  const rec = docs.find(d => d.id === id);
+  if (rec) {                                              // 저장한 탭이 그사이 바뀌지 않았을 때만 「저장 안 함」 표시를 끈다
+    const now = id === activeId ? S : rec;
+    if (now.bytes === bytes0 && ovMark(now.overlays) === mark) {
+      if (id === activeId) S.dirty = false; else rec.dirty = false;
+      renderTabs();
+    }
+  }
+  if (how === 'unknown') toast('다운로드를 시작했습니다. 다운로드 폴더를 확인하세요', 'ok');
+  if (locked) return;                                     // 암호로 연 문서는 최근 파일에 남기지 않는다
+  // 최근 파일 썸네일은 저장한 바이트로 만든다 (교정을 굽기 전 원본 화면이 썸네일로 남지 않게)
+  const own = await D.openPdfjs(bytes).catch(() => null);
+  R.addRecent(name, bytes, own).then(() => home.refresh()).finally(() => { if (own) D.killPdf(own); });
+}
 S.save = async () => {
   if (!S.pdf) return;
   const b = busy('저장할 파일을 만드는 중…');
   try {
-    const bytes = await D.currentBytes();
-    download(bytes, D.safeName(), 'application/pdf');
-    S.dirty = false;
-    // 최근 파일 썸네일은 저장한 바이트로 만든다 (교정을 굽기 전 원본 화면이 썸네일로 남지 않게)
-    const own = bytes !== S.bytes ? await D.openPdfjs(bytes).catch(() => null) : null;
-    R.addRecent(D.safeName(), bytes, own || (bytes === S.bytes ? S.pdf : null)).then(() => home.refresh()).finally(() => { if (own) D.killPdf(own); });
-    toast('저장했습니다. 다운로드 폴더를 확인하세요', 'ok');
+    await D.commitEditing();                               // 입력 중인 글자까지 저장되게
+    const rec = docs.find(d => d.id === activeId);
+    const st = { id: activeId, bytes0: S.bytes, mark: ovMark(S.overlays), name: D.safeName(), locked: !!rec?.locked };
+    st.bytes = await D.currentBytes();
+    download(st.bytes, st.name, 'application/pdf').then(how => onSaved(how, st)).catch(e => console.error(e));
   } catch (e) { toast(e.message || '저장하지 못했습니다', 'err'); }
   finally { b.close(); }
 };
@@ -413,10 +431,16 @@ on('doc-loaded', () => {
 });
 
 // ---------- 단축키 ----------
+// 저장은 가장 먼저(capture) 받는다: 본문 수정 줄·양식 칸·서식 막대 입력칸이 keydown 전파를 막아도 저장되게. Shift+Ctrl+S 도 같은 저장
+addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (!(/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 's' : e.code === 'KeyS')) return;   // 한글 입력 상태에서도 S 자리 키
+  e.preventDefault(); e.stopPropagation();
+  if (!e.repeat) S.save();
+}, true);
 addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey;
   const typing = e.target.closest?.('input, textarea, select') || e.target.isContentEditable;
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); S.save(); return; }  // Shift+Ctrl+S 도 같은 저장
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openPicker(); return; }
   if (mod && e.key.toLowerCase() === 'w' && S.pdf) { e.preventDefault(); closeDoc(); return; }
   if (!S.pdf || $('#editor').hidden) return;
@@ -562,17 +586,17 @@ home = initHome({
 });
 
 // 다른 창에서 옮겨 온 문서: 저장 안 한 편집이 들어 있었으면 이 창에서도 「저장 안 함」 표시
-async function openMoved(name, bytes, dirty) {
-  const ok = await S.openBytes(bytes, name);
+async function openMoved(name, bytes, dirty, locked) {
+  const ok = await S.openBytes(bytes, name, { locked: !!locked });
   if (ok && dirty) { S.dirty = true; emit('history'); }
   return ok;
 }
 WL.initWinLink(openMoved);
 // ---------- 데스크톱 앱(설치 버전): PDF 더블클릭으로 열기 ----------
 if (window.electronAPI) {
-  const openExternal = async f => { if (f) await openMoved(f.name, new Uint8Array(f.data), f.dirty); };
+  const openExternal = async f => { if (f) await openMoved(f.name, new Uint8Array(f.data), f.dirty, f.locked); };
   window.electronAPI.onOpenFile(openExternal);
-  window.electronAPI.onDownloadDone?.(savedDialog);
+  window.electronAPI.onDownloadDone?.(downloadDone);
   window.electronAPI.getInitialFile().then(openExternal);
   // 처음 실행 때 한 번만 기본 앱 설정을 안내
   try {

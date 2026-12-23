@@ -240,7 +240,7 @@ else {
       throw err;
     } finally { updating = false; updateCancel = null; }
   });
-  // 저장 완료 창: 저장 대화상자에서 고른 경로를 잡아 실제로 끝난 저장만 렌더러에 알린다 (취소·실패는 알리지 않음)
+  // 저장 결과 알림: 완료·취소·중단을 모두 렌더러에 알린다. 경로는 실제로 끝난 저장(completed)에만 담는다
   const saved = [];                                             // 방금 저장된 경로(최근 20개) - 열기 요청은 여기 있는 것만 허용
   const norm = p => path.normalize(String(p || '')).toLowerCase();
   const isSaved = p => typeof p === 'string' && p && saved.includes(norm(p));
@@ -248,14 +248,17 @@ else {
   const RISKY = { test: p => !OPENABLE.test(String(p)) };
   const trackDownloads = () => session.defaultSession.on('will-download', (_e, item, wc) => {
     const origin = (wc && BrowserWindow.fromWebContents(wc)) || null;      // 저장을 시작한 창에 완료 알림을 보낸다
+    const url = item.getURL();                                   // 렌더러가 저장 요청을 알아보는 열쇠(blob 주소)
     item.once('done', (_ev, state) => {
-      if (state !== 'completed') return;
-      const p = item.getSavePath();
-      if (!p) return;
-      let size = 0; try { size = fs.statSync(p).size; } catch { /* 없으면 0 */ }
-      saved.push(norm(p)); if (saved.length > 20) saved.shift();
+      const p = state === 'completed' ? item.getSavePath() : '';
+      let size = 0;
+      if (p) {
+        try { size = fs.statSync(p).size; } catch { /* 없으면 0 */ }
+        saved.push(norm(p)); if (saved.length > 20) saved.shift();
+      }
       const target = origin && !origin.isDestroyed() ? origin : liveWin();
-      if (target) target.webContents.send('download-done', { path: p, name: path.basename(p), size });
+      const result = p ? 'completed' : state === 'completed' ? 'interrupted' : state;
+      if (target) target.webContents.send('download-done', { state: result, url, path: p, name: p ? path.basename(p) : item.getFilename(), size });
     });
   });
   ipcMain.handle('open-path', async (_e, p) => {
@@ -286,7 +289,7 @@ else {
     if (wins.size >= MAX_WINDOWS) throw new Error('창은 최대 ' + MAX_WINDOWS + '개까지 열 수 있습니다');
     const name = path.basename(String(a.name || '문서.pdf')).slice(0, 200) || '문서.pdf';
     const token = String(a.token || '').slice(0, 40);
-    const w = createWindow({ name, data, dirty: !!a.dirty }, from);
+    const w = createWindow({ name, data, dirty: !!a.dirty, locked: !!a.locked }, from);
     const wcId = w.webContents.id;
     if (token) newWins.set(token, { w, wcId, owner: from });
     // 새 창이 문서를 가져갈 때까지(pending 에서 사라질 때까지) 기다린다. 시간이 지나도 안 가져가면 그 창을 닫고 실패로 알린다 (원래 탭 유지)

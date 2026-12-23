@@ -55,6 +55,13 @@ export async function loadBytes(bytes, name, { keepPage = false } = {}) {
   emit('doc-loaded', { keepPage });
 }
 
+// 열기 암호 없이 권한 암호만 걸린 문서도 알아낸다. 글자 모양(/Encrypt 5 0 R, /Encrypt<<…>>)이나 파일 안의 위치에 기대지 않고
+// pdf.js 가 실제로 쓴 암호 방식으로 판단하고, 그 정보를 못 읽을 때만 파일 전체에서 글자로 찾는다
+async function isEncrypted(pdf, bytes) {
+  try { return !!(await pdf.getMetadata()).info.EncryptFilterName; }
+  catch (e) { console.warn('암호 정보를 읽지 못해 글자로 찾습니다', e); return /\/Encrypt\s*(<<|\d+\s+\d+\s+R)/.test(new TextDecoder('latin1').decode(bytes)); }
+}
+
 // 파일 열기: 암호 문서는 해제한 사본으로 연다
 export async function openFromBytes(bytes, name) {
   const lib = await getPdfjs();
@@ -71,21 +78,21 @@ export async function openFromBytes(bytes, name) {
       throw new Error('PDF를 열 수 없습니다. 손상되었거나 PDF 파일이 아닐 수 있습니다.');
     }
   }
-  const tail = new TextDecoder('latin1').decode(bytes.subarray(Math.max(0, bytes.length - 65536)));
-  if (pw !== undefined || /\/Encrypt\s/.test(tail)) {
+  if (pw !== undefined || await isEncrypted(pdf, bytes)) {
     const b = busy('암호를 해제한 사본을 만드는 중…', { cancellable: true });
     try {
       bytes = await core.rasterRebuild(bytes, pdf, { scale: 2, quality: 0.9 }, (p, t) => { b.set(t, p); return !b.cancelled; });
       if (b.cancelled) throw new Error('취소되었습니다');
     } finally { b.close(); killPdf(pdf); }
     S.hist = []; S.fut = []; S.overlays = {}; S.dirty = true;
+    S.locked = true;                 // 암호로 연 문서: 암호를 푼 사본을 「최근 파일」에 남기지 않는다
     await loadBytes(bytes, name);
-    toast('암호를 해제한 사본으로 열었습니다. 글자 선택이 필요하면 「문자 인식(OCR)」을 사용하세요.', 'ok');
+    toast('암호를 해제한 사본으로 열었습니다(최근 파일에는 남기지 않습니다). 글자 선택이 필요하면 「문자 인식(OCR)」을 사용하세요.', 'ok');
     return true;
   }
   if (S.pdf) killPdf(S.pdf);
   S.hist = []; S.fut = []; S.overlays = {}; S.imgs = {}; S.dirty = false;
-  S.bytes = bytes; S.pdf = pdf; S.n = pdf.numPages; S.name = name;
+  S.bytes = bytes; S.pdf = pdf; S.n = pdf.numPages; S.name = name; S.locked = false;
   emit('doc-loaded', { keepPage: false, fresh: true });
   return true;
 }
@@ -112,9 +119,9 @@ export async function redo() { if (!S.fut.length) return; S.hist.push(snapshot()
 
 export const hasOverlays = () => Object.values(S.overlays).some(l => l.length);
 
-export async function applyBytes(bytes) {
+export async function applyBytes(bytes, { keepOverlays = false } = {}) {
   snap();
-  S.overlays = {};
+  if (!keepOverlays) S.overlays = {};
   await loadBytes(bytes, null, { keepPage: true });
 }
 
@@ -170,12 +177,16 @@ export async function bake(raster, onProg, opts) {
     return b;
   });
 }
+// 편집 중인 글자 상자·양식 칸·본문 수정 줄을 확정하고 끝날 때까지 기다린다 (구현은 viewer.js)
+export const commitEditing = async () => { await S.commitEditing?.(); };
 export async function currentBytes() {
+  await commitEditing();
   if (!hasOverlays()) return S.bytes;
   return flat('가림 영역이 있어 해당 쪽을 그림으로 바꿔 저장했습니다');
 }
 // 구조 변경 전에 호출: 편집 내용을 문서에 확정
 export async function flush() {
+  await commitEditing();
   if (!hasOverlays()) return S.bytes;
   await stopOcrForRedact();
   const b = await flat('가림 영역이 있어 해당 쪽을 그림으로 바꿨습니다');

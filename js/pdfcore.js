@@ -262,54 +262,630 @@ export async function flatten(bytes, overlays, imgs) {
 
 // ---------- 페이지 구성 ----------
 // plan: [{src, rot}] 또는 [{blank:true,w,h}]
+// 새 문서로 복사하지 않고 원본 문서 안에서 쪽 트리만 다시 짠다: 책갈피·양식 칸·제목 정보가 그대로 남는다.
+// 빠진 쪽의 내용은 finalizeSave(pruneUnreachable)가 지우며, 빠진 쪽이 있으면 정리에 실패했을 때 저장하지 않는다(strict).
+const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
+function pushDownInherited(pages) {
+  for (const { node } of pages) {
+    for (const k of INHERITED) if (!node.get(N(k))) { const v = node.getInheritableAttribute(N(k)); if (v !== undefined) node.set(N(k), v); }
+    node.set(N('Type'), N('Page'));
+  }
+}
+function setPageTree(doc, order) {                      // order: 쪽 참조 목록. 한 단계짜리 트리로 바꾼다(물려받던 값은 먼저 쪽에 적어 둘 것)
+  const ctx = doc.context, rootRef = doc.catalog.get(N('Pages')), root = ctx.lookup(rootRef);
+  root.set(N('Kids'), ctx.obj(order));
+  root.set(N('Count'), PDFNumber.of(order.length));
+  for (const k of INHERITED) root.delete(N(k));
+  for (const r of order) ctx.lookup(r).set(N('Parent'), rootRef);
+}
 export async function applyPlan(bytes, plan) {
-  const src = await PDFDocument.load(bytes);
-  const simple = plan.every((p, i) => !p.blank && (i === 0 || p.src > plan[i - 1].src));
-  if (simple) {
-    const pages = src.getPages();      // removePage 이후에는 캐시가 어긋날 수 있어 먼저 회전 적용
-    plan.forEach(p => { if (p.rot) pages[p.src].setRotation(degrees((pages[p.src].getRotation().angle + p.rot + 360) % 360)); });
-    const keep = new Set(plan.map(p => p.src));
-    for (let i = pages.length - 1; i >= 0; i--) if (!keep.has(i)) src.removePage(i);
-    return finalizeSave(src);                  // 지운 쪽 개체가 파일에 남지 않게
-  }
-  detachPageLinks(src);
-  const out = await PDFDocument.create();
-  const pos = new Map();
+  const doc = await PDFDocument.load(bytes);
+  const ctx = doc.context, N = s => PDFName.of(s);
+  const pages = doc.getPages().map(p => ({ ref: p.ref, node: p.node, angle: p.getRotation().angle }));
+  // 트리를 다시 짜기 전에 상위 노드에서 물려받던 값을 각 쪽에 직접 적는다
+  pushDownInherited(pages);
+  const rootRef = doc.catalog.get(N('Pages'));
+  const used = new Set(), order = [];
   for (const it of plan) {
-    if (it.blank) { out.addPage([it.w, it.h]); continue; }
-    const [p] = await out.copyPages(src, [it.src]);
-    if (it.rot) p.setRotation(degrees((p.getRotation().angle + it.rot + 360) % 360));
-    if (!pos.has(it.src)) pos.set(it.src, out.getPageCount());
-    out.addPage(p);
+    if (it.blank) {
+      const leaf = L.PDFPageLeaf.withContextAndParent(ctx, rootRef);
+      leaf.set(N('MediaBox'), ctx.obj([0, 0, it.w, it.h]));
+      leaf.set(N('Resources'), ctx.obj({}));
+      order.push(ctx.register(leaf));
+      continue;
+    }
+    const src = pages[it.src];
+    const dup = used.has(it.src);
+    used.add(it.src);
+    const ref = dup ? duplicatePage(doc, src) : src.ref;
+    if (it.rot || dup) ctx.lookup(ref).set(N('Rotate'), PDFNumber.of(((src.angle + (it.rot || 0)) % 360 + 360) % 360));
+    order.push(ref);
   }
-  relinkPageLinks(out, k => pos.get(k));
-  return finalizeSave(out);
+  setPageTree(doc, order);
+
+  const removed = pages.some((_, i) => !used.has(i));
+  const sameOrder = plan.every((p, i) => !p.blank && (i === 0 || p.src > plan[i - 1].src));
+  if (!sameOrder) doc.catalog.delete(N('PageLabels'));            // 쪽 번호 표기는 순서 기준이라 어긋난다
+  if (removed) dropRemovedPageData(doc, order);
+  return finalizeSave(doc, {}, { strict: removed, message: '지운 쪽의 내용을 파일에서 완전히 지우는 정리에 실패해 작업을 멈췄습니다' });
+}
+
+// 같은 쪽을 한 번 더 넣을 때: 쪽 사전·자원 사전·주석은 따로 만들고 내용 스트림·글꼴·그림은 함께 쓴다.
+// 양식 칸은 같은 칸의 위젯이면 값을 함께 쓰고, 칸 자체(/T)면 이름 뒤에 _2 를 붙인 별도 칸이 된다.
+function duplicatePage(doc, src) {
+  const ctx = doc.context, N = s => PDFName.of(s);
+  const page = src.node.clone(ctx), pageRef = ctx.register(page);
+  for (const k of ['StructParents', 'B']) page.delete(N(k));
+  const c = page.lookup(N('Contents'));
+  if (c instanceof PDFArray) page.set(N('Contents'), c.clone(ctx));
+  const res = page.lookup(N('Resources'));
+  if (res instanceof PDFDict) {
+    const r2 = res.clone(ctx);
+    for (const [k, v] of res.entries()) { const d = ctx.lookup(v); if (d instanceof PDFDict && !(d instanceof PDFStream)) r2.set(k, d.clone(ctx)); }
+    page.set(N('Resources'), r2);
+  }
+  const annots = page.lookup(N('Annots'));
+  if (!(annots instanceof PDFArray)) return pageRef;
+  const out = ctx.obj([]), map = new Map(), copies = [];
+  for (const entry of annots.asArray()) {
+    const an = ctx.lookup(entry);
+    if (!(an instanceof PDFDict)) continue;
+    const copy = an.clone(ctx);
+    copy.delete(N('StructParent'));
+    copy.set(N('P'), pageRef);
+    const ref = entry instanceof PDFRef ? ctx.register(copy) : null;
+    out.push(ref || copy);
+    if (ref) map.set(entry.toString(), ref);
+    copies.push(copy);
+    if (ref && copy.get(N('Subtype')) === N('Widget')) linkWidgetCopy(doc, entry, ref, copy);
+  }
+  for (const copy of copies) {
+    const keys = copy.get(N('Subtype')) === N('Widget') ? [] : ['Popup', 'IRT', 'Parent'];
+    for (const k of keys) { const v = copy.get(N(k)); if (v instanceof PDFRef && map.has(v.toString())) copy.set(N(k), map.get(v.toString())); }
+  }
+  page.set(N('Annots'), out);
+  return pageRef;
+}
+
+function linkWidgetCopy(doc, oldRef, newRef, copy) {
+  const ctx = doc.context, N = s => PDFName.of(s);
+  const parentRef = copy.get(N('Parent'));
+  const parent = parentRef ? ctx.lookup(parentRef) : null;
+  const list = parent ? parent.lookup(N('Kids')) : doc.catalog.lookup(N('AcroForm'))?.lookup(N('Fields'));
+  if (!(list instanceof PDFArray)) return;
+  const at = list.asArray().findIndex(r => String(r) === oldRef.toString());
+  if (at < 0) return;
+  if (copy.get(N('T'))) {                               // 칸 자체: 이름이 겹치지 않는 별도 칸
+    const nameOf = d => { const t = d instanceof PDFDict ? d.lookup(N('T')) : null; return t?.decodeText ? t.decodeText() : ''; };
+    const taken = new Set(list.asArray().map(r => nameOf(ctx.lookup(r))));
+    const base = nameOf(copy);
+    let n = 2; while (taken.has(`${base}_${n}`)) n++;
+    copy.set(N('T'), L.PDFHexString.fromText(`${base}_${n}`));
+  } else {
+    const opt = parent?.lookup(N('Opt'));               // 선택 단추 그룹의 값 목록은 위젯 순서를 따른다
+    if (opt instanceof PDFArray && at < opt.size()) opt.push(opt.get(at));
+  }
+  list.push(newRef);
+}
+
+// 이름 트리의 [이름 개체, 값] 목록
+function nameTree(root) {
+  const out = [];
+  const walk = (node, depth) => {
+    if (!(node instanceof PDFDict) || depth > 32) return;
+    const names = node.lookup(N('Names'));
+    if (names instanceof PDFArray) for (let i = 0; i + 1 < names.size(); i += 2) { const key = names.lookup(i); if (key?.decodeText) out.push([key, names.get(i + 1)]); }
+    const kids = node.lookup(N('Kids'));
+    if (kids instanceof PDFArray) for (let i = 0; i < kids.size(); i++) walk(kids.lookup(i), depth + 1);
+  };
+  walk(root, 0);
+  return out;
+}
+const docNames = (doc, kind) => { const n = doc.catalog.lookup(N('Names')); return n instanceof PDFDict ? nameTree(n.lookup(N(kind))) : []; };
+// 이름 목적지 모음: /Dests 사전과 /Names /Dests 이름 트리 (이름 → 목적지)
+function namedDests(doc) {
+  const named = new Map(), dests = doc.catalog.lookup(N('Dests'));
+  if (dests instanceof PDFDict) for (const [k, v] of dests.entries()) named.set(k.decodeText(), v);
+  for (const [k, v] of docNames(doc, 'Dests')) named.set(k.decodeText(), v);
+  return named;
+}
+
+// 빠진 쪽이 있을 때: 쪽 밖에 남아 그 쪽 글자를 담을 수 있는 것(태그 구조의 대체 글, XFA, 그 쪽을 가리키는 책갈피)을 지운다
+function dropRemovedPageData(doc, order) {
+  const ctx = doc.context, cat = doc.catalog, N = s => PDFName.of(s);
+  for (const k of ['StructTreeRoot', 'MarkInfo', 'Threads']) cat.delete(N(k));
+  for (const r of order) { const p = ctx.lookup(r); p.delete(N('B')); p.delete(N('StructParents')); }
+  cat.lookup(N('AcroForm'))?.delete(N('XFA'));
+  const kept = new Set(order.map(String));
+
+  const named = namedDests(doc);
+  const gone = dest => {                                 // 목적지가 빠진 쪽인가
+    let d = ctx.lookup(dest);
+    if (d && d.decodeText) d = ctx.lookup(named.get(d.decodeText()));
+    if (d instanceof PDFDict) d = d.lookup(N('D'));
+    if (!(d instanceof PDFArray) || !d.size()) return false;
+    const t = d.get(0);
+    return t === PDFNull || (t instanceof PDFRef && !kept.has(t.toString()));
+  };
+  const itemGone = item => {
+    if (item.get(N('Dest'))) return gone(item.get(N('Dest')));
+    const a = item.lookup(N('A'));
+    return a instanceof PDFDict && a.get(N('S')) === N('GoTo') && gone(a.get(N('D')));
+  };
+
+  const oa = cat.lookup(N('OpenAction'));
+  if (oa instanceof PDFArray ? gone(oa) : oa instanceof PDFDict && oa.get(N('S')) === N('GoTo') && gone(oa.get(N('D')))) cat.delete(N('OpenAction'));
+
+  // 책갈피: 빠진 쪽을 가리키는 항목은 제목째 지우고, 그 아래의 남는 항목은 한 단계 올린다
+  const seen = new Set();
+  const prune = (ref, item) => {
+    const list = [];
+    for (let r = item.get(N('First')); r instanceof PDFRef && !seen.has(r.toString());) {
+      seen.add(r.toString());
+      const child = ctx.lookup(r);
+      if (!(child instanceof PDFDict)) break;
+      const next = child.get(N('Next'));
+      const sub = prune(r, child);
+      if (itemGone(child)) list.push(...sub); else list.push([r, child]);
+      r = next;
+    }
+    const old = item.lookup(N('Count'));
+    const closed = old instanceof PDFNumber && old.asNumber() < 0;
+    for (const k of ['First', 'Last', 'Count']) item.delete(N(k));
+    list.forEach(([r, child], i) => {
+      child.set(N('Parent'), ref);
+      if (i) child.set(N('Prev'), list[i - 1][0]); else child.delete(N('Prev'));
+      if (i < list.length - 1) child.set(N('Next'), list[i + 1][0]); else child.delete(N('Next'));
+    });
+    if (list.length) {
+      item.set(N('First'), list[0][0]); item.set(N('Last'), list[list.length - 1][0]);
+      const visible = list.reduce((n, [, child]) => { const c = child.lookup(N('Count')); return n + 1 + (c instanceof PDFNumber && c.asNumber() > 0 ? c.asNumber() : 0); }, 0);
+      item.set(N('Count'), PDFNumber.of(closed ? -list.length : visible));
+    }
+    return list;
+  };
+  const olRef = cat.get(N('Outlines')), ol = cat.lookup(N('Outlines'));
+  if (olRef instanceof PDFRef && ol instanceof PDFDict) prune(olRef, ol);
 }
 
 export const extractPages = (bytes, idxs) => applyPlan(bytes, idxs.map(src => ({ src, rot: 0 })));
 
+// ---------- 파일 합치기 · 끼워 넣기 ----------
+// copyPages 는 쪽만 옮겨 책갈피·양식 목록·이름 목적지 링크를 잃는다. 그래서 첫 파일(또는 열려 있는 문서)을 바탕으로 삼고,
+// 나머지 파일마다 쪽·책갈피·입력칸·레이어·문서 스크립트에서 닿는 개체를 한 번에 옮겨 넣는다.
+//  - 바탕 문서의 것(제목 정보·책갈피·입력칸·레이어·스크립트·첨부·보기 설정)은 그 자리에 그대로 남는다
+//  - 이름·쪽 번호로 적힌 링크와 책갈피 목적지는 실제 쪽 참조로 바꾼다(파일끼리 목적지 이름이 겹쳐도 섞이지 않게)
+//  - 입력칸 이름이 앞 파일과 겹치면 뒤 파일 쪽에 _2, _3 을 붙이고, 그 파일의 계산식·초기화 동작 속 이름도 함께 바꾼다. 문서 스크립트와 그 함수 이름도 같다
+//  - 뒤 파일의 제목 정보·태그 구조·첨부 파일·열 때 동작, 모든 파일의 XFA·쪽 번호 표기는 남지 않는다. 서명값은 어차피 무효라 뺀다(모양은 남는다)
 export async function mergePdfs(list, prog) {      // prog 가 예외를 던지면 거기서 중단한다(취소)
-  const out = await PDFDocument.create();
+  let out, acc;
   for (const [n, b] of list.entries()) {
     if (prog) { prog(n / list.length, `${n + 1} / ${list.length}개 파일을 합치는 중…`); await new Promise(r => setTimeout(r)); }
-    const d = await PDFDocument.load(b);
-    detachPageLinks(d);
-    const start = out.getPageCount();
-    const pages = await out.copyPages(d, d.getPageIndices());
-    pages.forEach(p => out.addPage(p));
-    relinkPageLinks(out, k => start + k, new Set(pages.map((_, i) => start + i)));
+    const doc = await PDFDocument.load(b);
+    if (n) appendDocument(out, acc, doc, acc.pages.length);
+    else { out = doc; acc = startCombine(out); }
+  }
+  return finishCombine(out, acc);
+}
+
+export async function insertPdf(bytes, atIndex, otherBytes) {
+  const doc = await PDFDocument.load(bytes), acc = startCombine(doc);
+  // 책갈피는 끼워 넣는 자리보다 뒤쪽을 가리키는 첫 항목 앞에 넣는다
+  const pos = new Map(acc.pages.map((r, i) => [r.toString(), i]));
+  const k = acc.tops.findIndex(r => pos.get(outlineTarget(doc, acc.named, doc.context.lookup(r))) >= atIndex);
+  if (k >= 0) acc.topAt = k;
+  appendDocument(doc, acc, await PDFDocument.load(otherBytes), atIndex);
+  return finishCombine(doc, acc);
+}
+
+const isSigValue = v => v instanceof PDFDict && !!(v.get(N('ByteRange')) || v.get(N('Type')) === N('Sig') || v.get(N('Type')) === N('DocTimeStamp'));
+// 합치거나 끼워 넣으면 잃는 것이 있는 파일인가 (안내용). signed: 전자서명 값이 있음, xfa: XFA 양식
+export async function combineLosses(src) {              // src: 바이트 또는 이미 읽은 PDFDocument
+  const doc = src instanceof PDFDocument ? src : await PDFDocument.load(src, { updateMetadata: false });
+  let signed = false;
+  for (const [, o] of doc.context.enumerateIndirectObjects()) if (o instanceof PDFDict && (isSigValue(o) || isSigValue(o.lookup(N('V'))))) { signed = true; break; }
+  const af = doc.catalog.lookup(N('AcroForm'));
+  return { signed, xfa: af instanceof PDFDict && !!af.get(N('XFA')) };
+}
+
+// 책갈피 항목이 가리키는 쪽 참조(문자열), 모르면 undefined
+function outlineTarget(doc, named, item) {
+  let d = item.lookup(N('Dest'));
+  if (!d) { const a = item.lookup(N('A')); if (a instanceof PDFDict && a.get(N('S')) === N('GoTo')) d = a.lookup(N('D')); }
+  if (d?.decodeText) d = doc.context.lookup(named.get(d.decodeText()));
+  if (d instanceof PDFDict) d = d.lookup(N('D'));
+  return d instanceof PDFArray && d.size() ? String(d.get(0)) : undefined;
+}
+
+// 양식의 최상위 칸 목록. 양식 목록에 빠져 있는 입력칸도 챙긴다(예전 판으로 합친 파일 등)
+function formRoots(doc, pages) {
+  const ctx = doc.context, form = doc.catalog.lookup(N('AcroForm')), af = form instanceof PDFDict ? form : null;
+  const listed = af?.lookup(N('Fields'));
+  const roots = listed instanceof PDFArray ? listed.asArray().filter(r => ctx.lookup(r) instanceof PDFDict) : [];
+  const known = new Set(roots.map(String));
+  for (const { node } of pages) {
+    const annots = node.lookup(N('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    for (let r of annots.asArray()) {
+      let d = ctx.lookup(r), typed = false;
+      if (!(r instanceof PDFRef) || !(d instanceof PDFDict) || d.get(N('Subtype')) !== N('Widget')) continue;
+      for (let depth = 0; depth < 32; depth++) {
+        typed = typed || !!d.get(N('FT'));
+        const up = d.get(N('Parent')), parent = up instanceof PDFRef ? ctx.lookup(up) : null;
+        if (!(parent instanceof PDFDict)) break;
+        r = up; d = parent;
+      }
+      if (typed && d.get(N('T')) && !known.has(String(r))) { known.add(String(r)); roots.push(r); }
+    }
+  }
+  return { af, roots };
+}
+const fieldName = (ctx, r) => ctx.lookup(r).lookup(N('T'))?.decodeText?.() || '';
+const wantsAppearances = af => String(af?.lookup(N('NeedAppearances'))) === 'true';
+
+// 바탕 문서 준비: 합친 뒤 틀리게 되는 것을 걷어 내고, 뒤에 붙일 것과 견줄 이름·목록을 모은다
+function startCombine(doc) {
+  const ctx = doc.context, cat = doc.catalog, pages = doc.getPages();
+  pushDownInherited(pages);
+  // 쪽 번호로 적힌 목적지는 앞에 쪽이 끼면 밀리므로 쪽 참조로 바꾸고, 서명값은 뺀다
+  const pin = d => { const p = d instanceof PDFArray && d.size() && d.get(0) instanceof PDFNumber ? pages[d.get(0).asNumber()] : null; if (p) d.set(0, p.ref); };
+  const walk = o => {
+    if (o instanceof PDFStream) o = o.dict;
+    if (o instanceof PDFDict) {
+      if (o.get(N('Dest'))) pin(o.lookup(N('Dest')));
+      if (o.get(N('S')) === N('GoTo')) pin(o.lookup(N('D')));
+      if (o.get(N('V')) && (o.get(N('FT')) === N('Sig') || isSigValue(o.lookup(N('V'))))) o.delete(N('V'));
+      for (const [, v] of o.entries()) if (!(v instanceof PDFRef)) walk(v);
+    } else if (o instanceof PDFArray) for (const v of o.asArray()) if (v instanceof PDFDict || v instanceof PDFArray) walk(v);
+  };
+  for (const [, o] of ctx.enumerateIndirectObjects()) walk(o);
+  const named = namedDests(doc);
+  for (const v of named.values()) { const d = ctx.lookup(v); pin(d instanceof PDFDict ? d.lookup(N('D')) : d); }
+  pin(cat.lookup(N('OpenAction')));
+  // 서명 권한·검증 자료, 순서 기준 쪽 번호 표기, 파일 묶음(포트폴리오) 화면: 합친 문서에는 맞지 않는다
+  for (const k of ['Perms', 'DSS', 'PageLabels', 'NeedsRendering', 'Collection']) cat.delete(N(k));
+  if (cat.lookup(N('MarkInfo')) instanceof PDFDict) cat.set(N('MarkInfo'), ctx.obj({ Marked: false }));   // 뒤에 붙는 쪽은 태그가 없다
+  dropConformance(doc);
+
+  const { af, roots } = formRoots(doc, pages);
+  const acc = { pages: pages.map(p => p.ref), named, tops: [], topAt: null, topsAdded: false, scripts: [], scriptsAdded: false,
+    fields: roots, names: new Set(roots.map(r => fieldName(ctx, r)).filter(Boolean)), order: [], dr: null, q: !!af?.get(N('Q')), flagged: [], unflagged: 0 };
+  if (af) {
+    for (const k of ['XFA', 'SigFlags']) af.delete(N(k));
+    if (wantsAppearances(af)) acc.flagged.push(...roots); else acc.unflagged += roots.length;
+  }
+  const dr = af?.lookup(N('DR')), co = af?.lookup(N('CO'));
+  acc.dr = dr instanceof PDFDict ? dr : ctx.obj({});
+  if (co instanceof PDFArray) acc.order.push(...co.asArray());
+
+  const ol = cat.lookup(N('Outlines'));
+  acc.outline = ol instanceof PDFDict ? ol : ctx.obj({ Type: 'Outlines' });
+  acc.outlineRef = ol instanceof PDFDict && cat.get(N('Outlines')) instanceof PDFRef ? cat.get(N('Outlines')) : ctx.register(acc.outline);
+  acc.tops.push(...outlineTops(doc));
+  for (const [key, value] of docNames(doc, 'JavaScript')) acc.scripts.push({ key, value, code: scriptText(ctx, ctx.lookup(value)) });
+  return acc;
+}
+function outlineTops(doc) {
+  const ctx = doc.context, ol = doc.catalog.lookup(N('Outlines')), seen = new Set(), tops = [];
+  if (!(ol instanceof PDFDict)) return tops;
+  for (let r = ol.get(N('First')); r instanceof PDFRef && !seen.has(r.toString());) {
+    seen.add(r.toString());
+    const item = ctx.lookup(r);
+    if (!(item instanceof PDFDict)) break;
+    tops.push(r);
+    r = item.get(N('Next'));
+  }
+  return tops;
+}
+// XMP 의 PDF/A·PDF/UA·PDF/X 준수 표시를 뺀다 (합친 문서는 준수를 보장할 수 없고, 남으면 읽기 전용으로 열리기도 한다)
+function dropConformance(doc) {
+  const m = doc.catalog.lookup(N('Metadata'));
+  if (!(m instanceof PDFRawStream)) return;
+  try {
+    const old = new TextDecoder('utf-8', { fatal: true }).decode(decodePDFRawStream(m).decode());
+    const xml = old.replace(/<(pdfaid|pdfuaid|pdfxid):(\w+)\b[^>]*>[^<]*<\/\1:\2>|\s(?:pdfaid|pdfuaid|pdfxid):\w+\s*=\s*(?:"[^"]*"|'[^']*')/g, '');
+    if (xml === old) return;
+    const dict = m.dict.clone(doc.context);
+    for (const k of ['Filter', 'DecodeParms']) dict.delete(N(k));
+    const data = new TextEncoder().encode(xml);
+    dict.set(N('Length'), PDFNumber.of(data.length));
+    doc.catalog.set(N('Metadata'), doc.context.register(PDFRawStream.of(dict, data)));
+  } catch { /* 읽을 수 없는 메타데이터는 그대로 */ }
+}
+
+async function finishCombine(out, acc) {
+  const ctx = out.context, cat = out.catalog, { tops, fields, order, outline } = acc;
+  setPageTree(out, acc.pages);
+  if (acc.topsAdded) {
+    let visible = 0;
+    tops.forEach((ref, i) => {
+      const item = ctx.lookup(ref), c = item.lookup(N('Count'));
+      item.set(N('Parent'), acc.outlineRef);
+      if (i) item.set(N('Prev'), tops[i - 1]); else item.delete(N('Prev'));
+      if (i < tops.length - 1) item.set(N('Next'), tops[i + 1]); else item.delete(N('Next'));
+      visible += 1 + (c instanceof PDFNumber && c.asNumber() > 0 ? c.asNumber() : 0);
+    });
+    outline.set(N('First'), tops[0]); outline.set(N('Last'), tops[tops.length - 1]);
+    outline.set(N('Count'), PDFNumber.of(visible));
+    cat.set(N('Outlines'), acc.outlineRef);
+  }
+  if (acc.scriptsAdded) {                                 // 이름 트리는 이름의 바이트 순서로 정렬돼 있어야 한다
+    const cmp = (a, b) => { for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return a.length - b.length; };
+    const list = acc.scripts.map(s => [s.key.asBytes(), s]).sort((a, b) => cmp(a[0], b[0]));
+    const names = ctx.obj([]);
+    for (const [, s] of list) { names.push(s.key); names.push(s.value); }
+    let dict = cat.lookup(N('Names'));
+    if (!(dict instanceof PDFDict)) { dict = ctx.obj({}); cat.set(N('Names'), dict); }
+    dict.set(N('JavaScript'), ctx.register(ctx.obj({ Names: names })));
+  }
+  if (fields.length) {
+    let af = cat.lookup(N('AcroForm'));
+    if (!(af instanceof PDFDict)) { af = ctx.obj({}); cat.set(N('AcroForm'), ctx.register(af)); }
+    af.set(N('Fields'), ctx.obj(fields));
+    af.set(N('DR'), acc.dr);
+    if (order.length) af.set(N('CO'), ctx.obj(order));
+    af.delete(N('NeedAppearances'));
+    // 「입력칸 모양 다시 그리기」 표시는 문서 전체에 걸린다. 표시가 없던 파일의 칸까지 다시 그려지지 않게,
+    // 섞였을 때는 표시가 있던 파일의 칸만 여기서 그리고 표시는 뺀다
+    if (acc.flagged.length && (!acc.unflagged || !await drawFields(out, acc.flagged))) af.set(N('NeedAppearances'), L.PDFBool.True);
   }
   return finalizeSave(out);
 }
 
-export async function insertPdf(bytes, atIndex, otherBytes) {
-  const doc = await PDFDocument.load(bytes);
-  const o = await PDFDocument.load(otherBytes);
-  detachPageLinks(o);
-  const pages = await doc.copyPages(o, o.getPageIndices());
-  pages.forEach((p, i) => doc.insertPage(atIndex + i, p));
-  relinkPageLinks(doc, k => atIndex + k, new Set(pages.map((_, i) => atIndex + i)));
-  return finalizeSave(doc);
+// roots 아래 칸들의 모양을 만든다. 모양 없이 남은 칸이 있으면 false
+async function drawFields(doc, roots) {
+  const ctx = doc.context, under = new Set();
+  const collect = (r, depth = 0) => {
+    if (under.has(String(r)) || depth > 32) return;
+    under.add(String(r));
+    const kids = ctx.lookup(r)?.lookup?.(N('Kids'));
+    if (kids instanceof PDFArray) for (const k of kids.asArray()) collect(k, depth + 1);
+  };
+  roots.forEach(r => collect(r));
+  let ok = true, fields;
+  try { fields = doc.getForm().getFields().filter(f => under.has(f.ref.toString())); } catch (e) { console.warn('입력칸을 읽지 못함', e); return false; }
+  const text = f => { try { return typeof f.getText === 'function' ? f.getText() || '' : [].concat(f.getSelected?.() || [], f.getOptions?.() || []).join(''); } catch { return ''; } };
+  const font = await embedKR(doc, false, fields.map(text).join('') + '✓');
+  const DA = N('DA');
+  for (const f of fields) {
+    const dict = f.acroField.dict, widgets = f.acroField.getWidgets().map(w => w.dict);
+    if (f instanceof L.PDFSignature || !widgets.length) continue;
+    const bare = () => widgets.some(w => !(w.lookup(N('AP')) instanceof PDFDict));
+    const typed = f instanceof L.PDFTextField || f instanceof L.PDFDropdown || f instanceof L.PDFOptionList;
+    // 표시 형식 스크립트(/AA /F)가 만든 모양(1,000원 등)과 단추 모양은 있는 그대로 둔다
+    const formatted = [dict, ...widgets].some(d => { const aa = d.lookup(N('AA')); return aa instanceof PDFDict && aa.get(N('F')); });
+    if (!bare() && (!typed || formatted)) continue;
+    const old = [dict, ...widgets].map(d => [d, d.get(DA)]);
+    try { if (!(f.isPassword?.())) f.defaultUpdateAppearances(font); } catch (e) { console.warn('입력칸 모양을 그리지 못함', e); }
+    for (const [d, v] of old) if (v) d.set(DA, v); else d.delete(DA);      // 나중에 고칠 때 쓸 글꼴 지정은 원래대로
+    if (bare()) ok = false;
+  }
+  return ok;
+}
+
+// 레이어: 뒤 파일의 레이어 목록과 처음 보임/숨김 상태를 바탕 문서 설정에 더한다
+function mergeLayers(out, src, move) {
+  const ctx = out.context, sp = src.catalog.lookup(N('OCProperties'));
+  const dictOf = (d, k) => { const v = d instanceof PDFDict ? d.lookup(N(k)) : null; return v instanceof PDFDict ? v : null; };
+  const items = (d, k) => { const v = d?.lookup(N(k)); return v instanceof PDFArray ? v.asArray() : []; };
+  if (!(sp instanceof PDFDict)) return;
+  const groups = items(sp, 'OCGs').filter(r => r instanceof PDFRef && src.context.lookup(r) instanceof PDFDict);
+  if (!groups.length) return;
+  const sd = dictOf(sp, 'D');
+  let dp = dictOf(out.catalog, 'OCProperties');
+  if (!dp) { dp = ctx.obj({}); out.catalog.set(N('OCProperties'), ctx.register(dp)); }
+  let dd = dictOf(dp, 'D');
+  if (!dd) { dd = ctx.obj({}); dp.set(N('D'), dd); if (sd?.get(N('Intent'))) dd.set(N('Intent'), move(sd.get(N('Intent')))); }
+  const add = (d, k, v) => { if (v === PDFNull) return; let a = d.lookup(N(k)); if (!(a instanceof PDFArray)) { a = ctx.obj([]); d.set(N(k), a); } a.push(v); };
+  const OFF = N('OFF'), srcOff = sd?.get(N('BaseState')) === OFF, outOff = dd.get(N('BaseState')) === OFF;
+  const flipped = new Set(items(sd, srcOff ? 'ON' : 'OFF').map(String));
+  for (const g of groups) {
+    const to = move(g), hidden = flipped.has(String(g)) !== srcOff;
+    add(dp, 'OCGs', to);
+    if (hidden !== outOff) add(dd, hidden ? 'OFF' : 'ON', to);
+  }
+  for (const k of ['Order', 'RBGroups', 'Locked', 'AS']) for (const v of items(sd, k)) add(dd, k, move(v));
+}
+
+// ----- 문서 스크립트 -----
+function scriptText(ctx, action) {
+  const js = action instanceof PDFDict ? action.lookup(N('JS')) : null;
+  if (js?.decodeText) return js.decodeText();
+  if (js instanceof PDFRawStream) { try { const b = decodePDFRawStream(js).decode(); return new TextDecoder(b[0] === 0xFE && b[1] === 0xFF ? 'utf-16be' : 'latin1').decode(b); } catch { /* 풀 수 없는 스크립트 */ } }
+  return undefined;
+}
+const JS_TOKEN = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*|\d[\w.]*|\S/g;
+const jsTokens = code => [...code.matchAll(JS_TOKEN)].filter(m => !/^\/[/*]/.test(m[0]));
+const isIdent = s => /^[A-Za-z_$\u0080-\uffff]/.test(s || '');
+// 맨 바깥에서 만든 함수·변수 이름
+function jsTopNames(code) {
+  const names = new Set(), t = jsTokens(code).map(m => m[0]);
+  let depth = 0;
+  t.forEach((s, i) => {
+    if (s === '{') depth++; else if (s === '}') depth--;
+    else if (!depth && isIdent(s) && ['function', 'var', 'let', 'const'].includes(t[i - 1])) names.add(s);
+  });
+  return names;
+}
+// 이름 바꾸기: 다른 개체의 속성(x.이름)과 {이름: 값}은 두고, "이름()" 처럼 글자로 적힌 호출은 함께 바꾼다
+function jsRename(code, map) {
+  if (!map.size) return code;
+  const t = jsTokens(code);
+  let out = '', at = 0;
+  t.forEach((m, i) => {
+    let s = m[0];
+    const prev = t[i - 1]?.[0], next = t[i + 1]?.[0];
+    if (/^["']/.test(s)) s = s.replace(/(^|[^\w$.])([A-Za-z_$][\w$]*)(?=\s*\()/g, (x, a, id) => a + (map.get(id) || id));
+    else if (map.has(s) && !(prev === '.' && t[i - 2]?.[0] !== 'this') && !(next === ':' && (prev === '{' || prev === ','))) s = map.get(s);
+    out += code.slice(at, m.index) + s;
+    at = m.index + m[0].length;
+  });
+  return out + code.slice(at);
+}
+
+// src 문서의 모든 쪽을 out 의 at 번째 자리에 넣는다. src 는 이 함수가 고쳐 쓰므로 다시 쓰지 않는다
+function appendDocument(out, acc, src, at) {
+  const sc = src.context, oc = out.context, cat = src.catalog, pages = src.getPages();
+  const inTree = new Set(pages.map(p => p.ref.toString()));
+  pushDownInherited(pages);
+  for (const { node } of pages) { for (const k of ['Parent', 'StructParents', 'B']) node.delete(N(k)); }
+
+  // ----- 입력칸 이름 -----
+  const { af, roots } = formRoots(src, pages), nameOf = r => fieldName(sc, r);
+  const own = new Set(roots.map(nameOf)), renamed = new Map();
+  for (const name of own) {
+    if (!name || !acc.names.has(name)) continue;
+    let n = 2; while (acc.names.has(`${name}_${n}`) || own.has(`${name}_${n}`)) n++;
+    renamed.set(name, `${name}_${n}`);
+  }
+  for (const r of roots) {
+    const f = sc.lookup(r), name = nameOf(r);
+    if (renamed.has(name)) f.set(N('T'), L.PDFHexString.fromText(renamed.get(name)));
+    if (name) acc.names.add(renamed.get(name) || name);
+    for (const k of ['DA', 'Q']) { const v = af?.get(N(k)); if (v && !f.get(N(k))) f.set(N(k), v); }   // 문서 기본값은 파일마다 다르니 칸에 직접 적는다
+    if (acc.q && !f.get(N('Q'))) f.set(N('Q'), PDFNumber.of(0));
+  }
+  const newName = s => {                                 // "합계", "주문.수량" 처럼 적힌 이름
+    if (renamed.has(s)) return renamed.get(s);
+    const i = s.indexOf('.');
+    return i > 0 && renamed.has(s.slice(0, i)) ? renamed.get(s.slice(0, i)) + s.slice(i) : s;
+  };
+  const inQuotes = code => code.replace(/(["'])((?:\\.|(?!\1)[^\\])*)\1/g, (m, q, body) => q + body.split(',').map(p => { const t = p.trim(); return p.replace(t, () => newName(t)); }).join(',') + q);
+  const fixScript = code => code.replace(/getField\s*\(\s*(["'])(?:\\.|(?!\1)[^\\])*\1/g, inQuotes)
+    .replace(/(AFSimple_Calculate\s*\(\s*(["'])\w*\2\s*,|resetForm\s*\()([^;\n]*)/g, (m, head, q, rest) => head + inQuotes(rest));
+
+  // ----- 문서 스크립트: 앞 문서와 똑같은 것은 한 번만, 함수·변수 이름이 겹치면 이 파일 쪽 이름을 바꾼다 -----
+  const have = new Set(acc.scripts.map(s => s.code).filter(s => s !== undefined)), taken = new Set();
+  for (const s of have) for (const n of jsTopNames(s)) taken.add(n);
+  const scripts = docNames(src, 'JavaScript').map(([key, value]) => ({ key, value, code: scriptText(sc, sc.lookup(value)) }));
+  const jsNames = new Map(), fixCode = code => jsRename(fixScript(code), jsNames);
+  const ownNames = new Set(scripts.flatMap(s => (s.code === undefined ? [] : [...jsTopNames(s.code)])));
+  for (let before = -1; before !== jsNames.size;) {       // 이름이 바뀌면 같던 스크립트가 달라질 수 있어 더 바뀌지 않을 때까지
+    before = jsNames.size;
+    for (const s of scripts) {
+      if (s.code === undefined || have.has(fixCode(s.code))) continue;
+      for (const name of jsTopNames(s.code)) if (taken.has(name) && !jsNames.has(name)) {
+        let n = 2; while (taken.has(`${name}_${n}`) || ownNames.has(`${name}_${n}`)) n++;
+        jsNames.set(name, `${name}_${n}`);
+      }
+    }
+  }
+
+  // ----- 개체 옮기기: 참조를 따라가며 필요한 것만, 재귀 대신 대기열로 (책갈피가 수천 개여도 안전하게) -----
+  const named = namedDests(src), fontNames = new Map(), map = new Map(), queue = [];
+  const fixDest = v => {
+    let d = sc.lookup(v);
+    if (d?.decodeText) d = sc.lookup(named.get(d.decodeText()));
+    if (d instanceof PDFDict) d = d.lookup(N('D'));
+    if (!(d instanceof PDFArray) || !d.size()) return v;
+    if (d.get(0) instanceof PDFNumber) {
+      const p = pages[d.get(0).asNumber()];
+      if (!p) return v;
+      d = d.clone(sc); d.set(0, p.ref);
+    }
+    return d;
+  };
+  const moveRef = r => {
+    const key = r.toString();
+    let to = map.get(key);
+    if (to) return to;
+    const t = sc.lookup(r), type = t instanceof PDFDict ? t.get(N('Type')) : null;
+    const skip = t === undefined || [N('Pages'), N('Catalog'), N('StructTreeRoot'), N('StructElem')].includes(type) || (isPageDict(t) && !inTree.has(key));
+    if (skip) to = PDFNull; else { to = oc.nextRef(); queue.push([to, t]); }
+    map.set(key, to);
+    return to;
+  };
+  const move = v => {
+    if (v instanceof PDFRef) return moveRef(v);
+    if (v instanceof PDFStream) { const c = v instanceof PDFRawStream ? PDFRawStream.of(v.dict.clone(oc), v.contents) : v.clone(oc); moveDict(c.dict); return c; }
+    if (v instanceof PDFDict) { const c = v.clone(oc); moveDict(c); return c; }
+    if (v instanceof PDFArray) { const c = oc.obj([]); for (const x of v.asArray()) c.push(move(x)); return c; }
+    return v;
+  };
+  const moveDict = d => {
+    const act = d.get(N('S'));
+    d.delete(N('StructParent')); d.delete(N('StructParents'));
+    if (d.get(N('Title')) && d.get(N('SE'))) d.delete(N('SE'));
+    if (d.get(N('Dest'))) d.set(N('Dest'), fixDest(d.get(N('Dest'))));
+    if (act === N('GoTo')) { d.delete(N('SD')); if (d.get(N('D'))) d.set(N('D'), fixDest(d.get(N('D')))); }
+    if (d.get(N('V')) && (d.get(N('FT')) === N('Sig') || isSigValue(sc.lookup(d.get(N('V')))))) d.delete(N('V'));
+    if ((renamed.size || jsNames.size) && act === N('JavaScript')) {
+      const code = scriptText(sc, sc.obj({ JS: d.get(N('JS')) }));
+      if (code) { const fixed = fixCode(code); if (fixed !== code) d.set(N('JS'), L.PDFHexString.fromText(fixed)); }
+    }
+    if (renamed.size) {
+      const key = act === N('ResetForm') || act === N('SubmitForm') ? 'Fields' : act === N('Hide') ? 'T' : null;
+      const target = key && sc.lookup(d.get(N(key)));
+      const one = x => { const s = sc.lookup(x)?.decodeText?.(); return s && newName(s) !== s ? L.PDFHexString.fromText(newName(s)) : x; };
+      if (target instanceof PDFArray) { const c = sc.obj([]); for (const x of target.asArray()) c.push(one(x)); d.set(N(key), c); }
+      else if (target?.decodeText) d.set(N(key), one(target));
+    }
+    if (fontNames.size && d.get(N('DA'))) {
+      const da = sc.lookup(d.get(N('DA')))?.decodeText?.();
+      const fixed = da?.replace(/\/([^\s/()<>[\]{}%]+)(?=\s+[-+.\d]+\s+Tf)/g, (m, f) => (fontNames.has(f) ? '/' + fontNames.get(f) : m));
+      if (fixed && fixed !== da) d.set(N('DA'), L.PDFString.of(fixed));
+    }
+    for (const [k, v] of d.entries()) { const c = move(v); if (c === PDFNull) d.delete(k); else if (c !== v) d.set(k, c); }
+  };
+
+  // ----- 양식 공용 글꼴: 이름이 같고 내용이 다르면 새 이름으로 넣고 글자 모양 지정(/DA)도 바꾼다 -----
+  const dr = af?.lookup(N('DR'));
+  if (dr instanceof PDFDict) for (const [k, v] of dr.entries()) {
+    const sub = sc.lookup(v);
+    if (!(sub instanceof PDFDict)) { if (!acc.dr.get(k)) acc.dr.set(k, move(v)); continue; }
+    let dst = acc.dr.lookup(k);
+    if (!(dst instanceof PDFDict)) { dst = oc.obj({}); acc.dr.set(k, dst); }
+    for (const [name, val] of sub.entries()) {
+      const cur = dst.lookup(name);
+      if (cur === undefined) { dst.set(name, move(val)); continue; }
+      if (k !== N('Font') || sameObject(cur, sc.lookup(val))) continue;
+      const base = name.toString().slice(1);
+      let n = 2; while (dst.get(N(`${base}_${n}`)) || sub.get(N(`${base}_${n}`))) n++;
+      fontNames.set(base, `${base}_${n}`);
+      dst.set(N(`${base}_${n}`), move(val));
+    }
+  }
+
+  // ----- 옮길 것 등록: 쪽, 입력칸, 계산 순서, 레이어, 문서 스크립트, 책갈피 -----
+  const newPages = pages.map(p => moveRef(p.ref));
+  const newRoots = roots.map(r => { const c = move(r); return c instanceof PDFRef ? c : oc.register(c); });
+  acc.fields.push(...newRoots);
+  if (wantsAppearances(af)) acc.flagged.push(...newRoots); else acc.unflagged += newRoots.length;
+  const co = af?.lookup(N('CO'));
+  if (co instanceof PDFArray) for (const r of co.asArray()) if (r instanceof PDFRef) { const c = moveRef(r); if (c !== PDFNull) acc.order.push(c); }
+  mergeLayers(out, src, move);
+  const scriptNames = new Set(acc.scripts.map(s => s.key.decodeText()));
+  for (const s of scripts) {
+    const code = s.code === undefined ? undefined : fixCode(s.code);
+    if (code !== undefined && have.has(code)) continue;
+    const name = s.key.decodeText();
+    let key = s.key, n = 2;
+    if (scriptNames.has(name)) { while (scriptNames.has(`${name}_${n}`)) n++; key = L.PDFHexString.fromText(`${name}_${n}`); }
+    scriptNames.add(key.decodeText());
+    acc.scripts.push({ key, value: move(s.value), code });
+    acc.scriptsAdded = true;
+  }
+  const olRef = cat.get(N('Outlines')), tops = outlineTops(src);
+  if (tops.length) {
+    if (olRef instanceof PDFRef) map.set(olRef.toString(), acc.outlineRef);
+    acc.tops.splice(acc.topAt ?? acc.tops.length, 0, ...tops.map(moveRef));
+    acc.topsAdded = true;
+  }
+  while (queue.length) { const [to, o] = queue.pop(); oc.assign(to, move(o)); }
+  acc.pages.splice(at, 0, ...newPages);
+}
+
+// 서로 다른 문서의 두 개체가 내용까지 같은가 (참조는 따라가서 비교, 너무 깊으면 다르다고 본다)
+function sameObject(a, b, depth = 0) {
+  if (a === b) return true;
+  if (depth > 12 || !a || !b || a.constructor !== b.constructor) return false;
+  if (a instanceof PDFStream) {
+    const x = a.contents, y = b.contents;
+    return !!x && !!y && x.length === y.length && sameObject(a.dict, b.dict, depth + 1) && x.every((v, i) => v === y[i]);
+  }
+  if (a instanceof PDFDict) return a.keys().length === b.keys().length && a.keys().every(k => sameObject(a.lookup(k), b.lookup(k), depth + 1));
+  if (a instanceof PDFArray) return a.size() === b.size() && a.asArray().every((_, i) => sameObject(a.lookup(i), b.lookup(i), depth + 1));
+  return a.toString() === b.toString();
 }
 
 // ---------- 사진 -> PDF ----------
@@ -432,7 +1008,8 @@ export async function encryptPdf(bytes, { user, owner, print, copy, edit }) {
   const doc = await PDFDocument.load(await finalizeSave(await PDFDocument.load(bytes)));
   await doc.encrypt({
     userPassword: user || '',
-    ownerPassword: owner || user,
+    // 소유자 암호가 비었거나 열기 암호와 같으면 열기 암호만으로 제한이 풀린다: 아무도 모르는 임의의 암호를 넣는다
+    ownerPassword: owner && owner !== user ? owner : Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('').slice(0, 32),
     permissions: { printing: print ? 'highResolution' : false, modifying: edit, copying: copy, annotating: edit, fillingForms: edit, contentAccessibility: true, documentAssembly: edit },
   });
   return doc.save({ useObjectStreams: false });
@@ -633,7 +1210,17 @@ export async function pruneUnreachable(doc) {
     }
     return alive;
   };
-  if (af instanceof PDFDict) pruneFields(af.lookup(N('Fields')));
+  if (af instanceof PDFDict) {
+    pruneFields(af.lookup(N('Fields')));
+    // 계산 순서(/CO)가 지워진 칸을 붙잡지 않게, 남은 칸만 남긴다
+    const co = af.lookup(N('CO'));
+    if (co instanceof PDFArray) {
+      const live = new Set();
+      const collect = arr => { if (arr instanceof PDFArray) for (const r of arr.asArray()) { if (live.has(String(r))) continue; live.add(String(r)); const f = ctx.lookup(r); if (f instanceof PDFDict) collect(f.lookup(N('Kids'))); } };
+      collect(af.lookup(N('Fields')));
+      for (let i = co.size() - 1; i >= 0; i--) { const r = co.get(i); if (!live.has(String(r))) { ops.push(() => co.insert(i, r)); co.remove(i); } }
+    }
+  }
   for (const r of [ti.Root, ti.Info, ti.Encrypt]) if (r instanceof PDFRef) { seen.add(r.toString()); const t = ctx.lookup(r); if (t !== undefined) stack.push(t); }
   while (stack.length) walk(stack.pop());
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) { ops.push(() => ctx.assign(ref, obj)); ctx.delete(ref); }
@@ -642,11 +1229,11 @@ export async function pruneUnreachable(doc) {
 // 모든 PDF 저장의 마무리: 닿지 않는 개체 정리 → 저장 → 다시 열리는지 확인.
 // strict(교정 경로): 정리·확인이 실패하면 저장을 멈추고 오류를 낸다(원본이 남을 수 있으므로).
 // 그 밖: 실패하면 정리 없이 저장하고 콘솔에만 남긴다(저장 실패가 더 나쁘다).
-export async function finalizeSave(doc, opts = {}, { strict = false } = {}) {
+export async function finalizeSave(doc, opts = {}, { strict = false, message } = {}) {
   // 양식 외형은 고치는 곳(core2 fill·addFormFields)에서 한글 글꼴로 직접 만든다. 저장 때 다시 만들면
   // 쓰지 않는 기본 글꼴(Helvetica) 개체가 정리 뒤에 생겨 고아로 남는다
   opts = { updateFieldAppearances: false, ...opts };
-  const STRICT_ERR = '가린 내용을 파일에서 완전히 지우는 정리에 실패해 저장을 멈췄습니다. 다시 시도하거나 다른 방식으로 교정해 주세요';
+  const STRICT_ERR = message || '가린 내용을 파일에서 완전히 지우는 정리에 실패해 저장을 멈췄습니다. 다시 시도하거나 다른 방식으로 교정해 주세요';
   let undo = null;
   try { undo = await pruneUnreachable(doc); }
   catch (e) { if (strict) { console.error(e); throw new Error(STRICT_ERR); } console.warn('PDF 정리 생략', e); return doc.save(opts); }

@@ -2,7 +2,9 @@
 import { S, h, icon, toast, busy, modal, download, pickFiles, readBytes, baseName, fmtSize, parseRange } from './state.js';
 import * as D from './doc.js';
 import { analyzeAll } from './exporters.js';
+import { analyzePage, pageItems } from './layout.js';
 import { needDoc, err, row, opt, seg } from './tools.js';
+import { isNative } from './native.js';
 
 // ---------- 글 구조 인식 규칙 ----------
 const BULLET = /^([•·‣●○◦■□▪▫◆◇▶▷※★☆➢➤\-–—*])\s+(.*)$/;
@@ -116,9 +118,84 @@ const ocrMd = text => String(text || '').split(/\n{2,}/).map(p => {
   return lines.length >= 3 && avg >= 35 ? lines.join(' ') : lines.join('\n');           // 줄글은 이어 붙이고, 양식처럼 짧은 줄은 줄바꿈 유지
 }).filter(Boolean).join('\n\n');
 
-// 파일 하나를 쪽별 마크다운으로 바꾼다. 반환 {pages:[{n,md}], imgFiles}
+// ---------- 글 방향 ----------
+// 화면에서 글이 흐르는 방향: 0 오른쪽 · 1 아래 · 2 왼쪽(거꾸로) · 3 위. 비스듬한 글(워터마크 등)은 null (pageItems 와 같은 기준)
+function quad(lib, vp, it) {
+  const m = lib.Util.transform(vp.transform, it.transform), ax = Math.abs(m[0]), ay = Math.abs(m[1]);
+  if (ay <= ax * 0.2) return m[0] > 0 ? 0 : 2;
+  if (ax <= ay * 0.2) return m[1] > 0 ? 1 : 3;
+  return null;
+}
+// 원래 쪽을 건드리지 않는 대리 쪽: 방향 k 의 글이 똑바로 서게 돌려 보여 주고, keep 에 든 방향의 글 조각만 내준다 (keep 이 없으면 전부)
+function turnedPage(page, lib, k, keep) {
+  const base = page.getViewport({ scale: 1 }), rotation = (page.rotate + (4 - k) * 90) % 360;
+  const getViewport = o => page.getViewport(k ? { ...o, rotation } : o);
+  return {
+    getViewport, objs: page.objs, commonObjs: page.commonObjs,
+    getOperatorList: () => page.getOperatorList(),
+    render: o => page.render(o),
+    cleanup: () => page.cleanup(),
+    getTextContent: async () => {
+      const tc = await page.getTextContent();
+      return keep ? { ...tc, items: tc.items.filter(it => typeof it.str !== 'string' || keep.includes(quad(lib, base, it))) } : tc;
+    },
+  };
+}
+// 쪽마다 글 방향을 센다. 가장 많은 방향을 본문으로 읽고(view), 나머지 방향은 extra 에 모아 따로 모두 읽는다.
+// 방향이 하나뿐인 똑바른 쪽은 손대지 않는다
+async function directions(pdf, lib, idx, prog) {
+  const view = new Map(), extra = new Map();
+  for (const i of idx) {
+    if (prog.cancelled?.()) throw new Error('취소되었습니다');
+    const page = await pdf.getPage(i + 1);
+    const vp = page.getViewport({ scale: 1 });
+    const chars = [0, 0, 0, 0];
+    for (const it of (await page.getTextContent()).items) {
+      const len = it.str?.trim().length;
+      if (!len) continue;
+      const q = quad(lib, vp, it);
+      if (q !== null) chars[q] += len;
+    }
+    let main = chars.indexOf(Math.max(...chars));
+    // 똑바른 글이 없고 옆 글이 조금뿐인 스캔 쪽(옆에 찍힌 번호·도장): 돌리지 않아야 본문을 OCR 로 읽는다
+    if (main && !chars[0] && chars[main] < 200) {
+      const a = await analyzePage(pdf, lib, i + 1, { images: false, imageMeta: true, color: false });
+      if (a.blocks.some(b => b.type === 'img' && !b.fig && b.w * b.h > 0.5 * a.w * a.h)) main = 0;
+    }
+    const others = [0, 1, 2, 3].filter(k => k !== main && chars[k]);
+    if (others.length) extra.set(i, others);
+    if (main || others.length) view.set(i + 1, turnedPage(page, lib, main, others.length ? [main, null] : null));
+  }
+  return { pdf: view.size ? { numPages: pdf.numPages, getPage: async n => view.get(n) || pdf.getPage(n) } : pdf, extra };
+}
+// 본문과 다른 방향의 글: 제목·표 구조는 따지지 않고 줄 단위로 빠짐없이 옮긴다
+async function sideText(pdf, lib, i, dirs) {
+  const page = await pdf.getPage(i + 1), out = [];
+  for (const k of dirs) {
+    const turned = turnedPage(page, lib, k, [k]);
+    const items = await pageItems(turned, lib, turned.getViewport({ scale: 1 }));
+    const lines = [];
+    for (const it of items.sort((a, b) => a.by - b.by || a.x - b.x)) {
+      const line = lines.find(l => Math.abs(l.by - it.by) < 0.42 * Math.max(l.size, it.size));
+      if (line) line.items.push(it); else lines.push({ by: it.by, size: it.size, items: [it] });
+    }
+    const text = lines.map(l => {
+      let s = '', prev = null;
+      for (const it of l.items.sort((a, b) => a.x - b.x)) {
+        if (prev && it.x - prev.x1 > 0.17 * it.size && !/\s$/.test(s) && !/^\s/.test(it.str)) s += ' ';
+        s += it.str; prev = it;
+      }
+      return escLead(oneLine(s));
+    }).filter(Boolean).join('\n');
+    if (text) out.push(text);
+  }
+  return out.join('\n\n');
+}
+
+// 파일 하나를 쪽별 마크다운으로 바꾼다. 반환 {pages:[{n,md,own}], heads, imgFiles, mixed}  (own: 다른 방향 글을 덧붙이기 전의 본문)
 export async function convertPdfToMd(pdf, lib, idx, o, prog) {
-  const pages = await analyzeAll(pdf, lib, idx, {
+  const dir = await directions(pdf, lib, idx, prog);
+  const pages = await analyzeAll(dir.pdf, lib, idx, {
     images: o.images === 'files', imageMeta: o.images === 'place', color: false,
     cancelled: prog.cancelled, stopped: prog.stopped,
     onProgress: (t, p) => prog.set(t, p * (o.ocr ? 0.55 : 0.9)),
@@ -146,12 +223,17 @@ export async function convertPdfToMd(pdf, lib, idx, o, prog) {
       }));
     } finally { await pool.close(); }
   }
-  const out = pages.map((pg, k) => {
+  const out = [], mixed = [];
+  for (const [k, pg] of pages.entries()) {
+    if (prog.cancelled?.()) throw new Error('취소되었습니다');
     let md = mds.has(k) ? mds.get(k) : pageMd(pg, o, ctx);
     if (!md && need.includes(k) && !o.ocr) md = '*[스캔 이미지 쪽 — 글자 정보가 없어 읽지 못했습니다. 문자 인식(OCR)이 필요합니다]*';
-    return { n: pg.num, md };
-  });
-  return { pages: out, heads: ctx.heads, imgFiles: ctx.imgFiles };
+    const own = md;
+    const side = dir.extra.has(idx[k]) ? await sideText(pdf, lib, idx[k], dir.extra.get(idx[k])) : '';
+    if (side) { mixed.push(pg.num); md = [md, '*[다른 방향으로 적힌 글]*', side].filter(Boolean).join('\n\n'); }
+    out.push({ n: pg.num, md, own });
+  }
+  return { pages: out, heads: ctx.heads, imgFiles: ctx.imgFiles, mixed };
 }
 
 // ---------- 조립: 머리말 · 목차 · 쪽 표시 · 나누기 ----------
@@ -276,18 +358,27 @@ function showResult(results, o, failed, mergeMode) {
   const prev = h('textarea', { class: 'inp txt mono', readonly: true, style: { minHeight: '260px' } }, outs[0].text.slice(0, 4000) + (outs[0].text.length > 4000 ? '\n\n… (미리보기는 앞부분만 보입니다)' : ''));
   const needZip = outs.length > 1 || imgs.length > 0;
   const stats = h('p', {}, `파일 ${outs.length}개 · 글자 ${chars.toLocaleString()}자 · 대략 ${tok.toLocaleString()} 토큰 (AI 입력 길이 참고용) · ${fmtSize(new Blob([all]).size)}`);
-  const notes = [failed.length ? h('p', { class: 'warnbox' }, '변환하지 못한 파일: ' + failed.join(' / ')) : null,
+  const turned = results.filter(r => r.res.mixed.length).map(r => `${results.length > 1 ? r.name + ' ' : ''}${r.res.mixed.join(', ')}쪽`);
+  const notes = [turned.length ? h('p', { class: 'warnbox' }, `글 방향이 섞인 쪽: ${turned.join(' / ')}. 다른 방향의 글은 그 쪽 끝에 모아 넣었습니다. 순서가 원문과 어긋날 수 있으니 비교하세요.`) : null,
+    failed.length ? h('p', { class: 'warnbox' }, '변환하지 못한 파일: ' + failed.join(' / ')) : null,
     tok > 150000 ? h('p', { class: 'warnbox' }, '내용이 매우 깁니다. 한 번에 넣기 어려우면 「나누기」 옵션으로 쪽 수나 글자 수 기준으로 나눠 보세요.') : null];
   modal({
     title: '변환 결과', wide: true, body: [stats, ...notes, prev],
     actions: [{ label: '닫기' },
       { label: '클립보드에 복사', keep: true, run: async () => { if (outs.length > 1) { toast('여러 파일은 「저장」으로 받아 주세요'); return false; } try { await navigator.clipboard.writeText(outs[0].text); toast('복사했습니다. AI 입력창에 붙여넣으세요', 'ok'); } catch { toast('복사하지 못했습니다. 「저장」을 이용해 주세요', 'err'); } } },
       { label: needZip ? 'ZIP으로 저장' : '.md 저장', kind: 'primary', icon: 'save', run: async () => {
-        if (!needZip) { download(new Blob([outs[0].text], { type: 'text/markdown;charset=utf-8' }), outs[0].name); return; }
-        const z = new window.JSZip();
-        outs.forEach(x => z.file(x.name, x.text));
-        imgs.forEach(([n, d]) => z.file(n, d));
-        download(await z.generateAsync({ type: 'blob', compression: 'DEFLATE' }), (results.length === 1 ? baseName(results[0].name) : '마크다운_변환') + '.zip');
+        let saving;
+        if (!needZip) saving = download(new Blob([outs[0].text], { type: 'text/markdown;charset=utf-8' }), outs[0].name);
+        else {
+          const z = new window.JSZip();
+          outs.forEach(x => z.file(x.name, x.text));
+          imgs.forEach(([n, d]) => z.file(n, d));
+          saving = download(await z.generateAsync({ type: 'blob', compression: 'DEFLATE' }), (results.length === 1 ? baseName(results[0].name) : '마크다운_변환') + '.zip');
+        }
+        if (isNative || window.electronAPI) return;            // 설치 앱·안드로이드 앱은 지금처럼 창을 바로 닫는다
+        const how = await saving;                              // 웹: 저장을 취소했거나 실패하면 결과 창을 남겨 다시 저장할 수 있게
+        if (how === 'cancelled') { toast('저장을 취소했습니다'); return false; }
+        if (how === 'interrupted') return false;
       } }],
   });
 }

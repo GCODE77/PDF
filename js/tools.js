@@ -1,5 +1,5 @@
 // 기능 대화상자 모음 (변환 · 압축 · 보안 · 워터마크 · OCR · 서명 …)
-import { S, $, $$, h, icon, toast, busy, modal, closeTopModal, fmtSize, download, pickFiles, readBytes, parseRange, baseName, sleep } from './state.js';
+import { S, $, $$, h, icon, toast, busy, modal, closeTopModal, fmtSize, download, downloadNotify, pickFiles, readBytes, parseRange, baseName, sleep } from './state.js';
 import * as core from './pdfcore.js';
 import * as D from './doc.js';
 import * as V from './viewer.js';
@@ -277,9 +277,10 @@ export async function imagesDialog(initial = []) {
           stop();
           const name = (items.length === 1 ? baseName(items[0].file.name) : '사진모음') + '.pdf';
           items.forEach(i => URL.revokeObjectURL(i.url));
-          if (append?.checked) { const cur = await D.flush(); await D.applyBytes(await core.mergePdfs([cur, bytes])); }
+          let lost = '';
+          if (append?.checked) { const cur = await D.flush(); lost = signLost([await lossOf(cur)]); await D.applyBytes(await core.mergePdfs([cur, bytes])); }
           else await S.openBytes(bytes, name);
-          toast('PDF가 만들어졌습니다. 오른쪽 위 「저장」으로 내려받으세요', 'ok');
+          toast('PDF가 만들어졌습니다. 오른쪽 위 「저장」으로 내려받으세요' + lost, 'ok');
         } catch (e) { err(e); return false; } finally { b.close(); }
       },
     }],
@@ -291,9 +292,19 @@ export async function imagesDialog(initial = []) {
 }
 
 // ======================== 파일 결합 ========================
+// 합치거나 끼워 넣으면 잃는 것(전자서명 효력, XFA 양식)을 미리 알린다
+const lossOf = async src => { try { return await core.combineLosses(src); } catch { return {}; } };     // 못 여는 파일은 본 작업에서 오류를 알린다
+const signLost = losses => (losses.some(l => l?.signed) ? '. 서명의 유효성이 사라집니다' : '');
+function lossNotes(items, verb) {                       // items: [{name, loss}]
+  const names = k => items.filter(i => i.loss?.[k]).map(i => `「${i.name}」`).join(', ');
+  const signed = names('signed'), xfa = names('xfa');
+  return [signed && h('p', { class: 'warnbox', role: 'alert' }, `${signed} 파일에 전자서명이 있습니다. ${verb} 서명의 유효성이 사라집니다(서명 모양은 남습니다).`),
+    xfa && h('p', { class: 'warnbox', role: 'alert' }, `${xfa} 파일은 XFA 양식입니다. ${verb} XFA로만 만든 칸과 내용은 남지 않습니다.`)].filter(Boolean);
+}
 export async function mergeDialog(initial = []) {
   const items = [];
   if (S.pdf) items.push({ name: S.name + ' (현재 문서)', bytes: null, cur: true, pages: S.n });
+  const notes = h('div', { 'aria-live': 'polite' });
   const list = h('div', { class: 'flist' });
   const draw = () => {
     list.replaceChildren(...items.map((it, i) => h('div', { class: 'fitem' },
@@ -302,6 +313,7 @@ export async function mergeDialog(initial = []) {
       h('button', { class: 'icon-btn', 'aria-label': '아래로', disabled: i === items.length - 1, onclick: () => { [items[i + 1], items[i]] = [items[i], items[i + 1]]; draw(); }, html: icon('down') }),
       h('button', { class: 'icon-btn danger', 'aria-label': '제거', onclick: () => { items.splice(i, 1); draw(); }, html: icon('x') }))));
     if (!items.length) list.append(h('p', { class: 'empty' }, 'PDF 파일을 추가해 주세요'));
+    notes.replaceChildren(...lossNotes(items, '합치면'));
     m.buttons['결합하기'].disabled = items.length < 2;
   };
   const add = async files => {
@@ -309,7 +321,7 @@ export async function mergeDialog(initial = []) {
       try {
         const bytes = await readBytes(f);
         const d = await window.PDFLib.PDFDocument.load(bytes);
-        items.push({ name: f.name, bytes, pages: d.getPageCount() });
+        items.push({ name: f.name, bytes, pages: d.getPageCount(), loss: await lossOf(d) });
       } catch (e) { toast(`'${f.name}' 파일을 열 수 없습니다 (암호 문서이거나 손상됨)`, 'err'); }
     }
     draw();
@@ -318,7 +330,8 @@ export async function mergeDialog(initial = []) {
   const m = modal({
     title: '파일 결합', wide: true,
     body: [h('p', { class: 'muted' }, '여러 PDF를 하나로 합칩니다. 위·아래 버튼으로 순서를 바꾸세요.'),
-      h('div', { class: 'btnrow' }, h('button', { class: 'btn', onclick: async () => add(await pickFiles('application/pdf,.pdf', true)), html: icon('plus') + '<span>PDF 추가</span>' })), list,
+      h('p', { class: 'muted small' }, '책갈피(목차)와 입력칸(양식)은 그대로 이어집니다. 이름이 같은 입력칸은 값이 섞이지 않도록 뒤 파일의 칸 이름에 _2 같은 번호가 붙습니다. 문서 제목·작성자 정보는 맨 위 파일의 것을 씁니다.'),
+      h('div', { class: 'btnrow' }, h('button', { class: 'btn', onclick: async () => add(await pickFiles('application/pdf,.pdf', true)), html: icon('plus') + '<span>PDF 추가</span>' })), list, notes,
       h('label', { class: 'chk' }, dedupe, '합친 뒤 중복된 쪽 찾아서 지우기 (같은 쪽이 여러 파일에 들어 있을 때)')],
     actions: [{ label: '취소' }, {
       label: '결합하기', kind: 'primary', icon: 'merge', run: async () => {
@@ -326,16 +339,20 @@ export async function mergeDialog(initial = []) {
         const stop = () => { if (b.cancelled) throw new Error('취소되었습니다'); };
         try {
           const cur = S.pdf ? await D.currentBytes() : null;
+          for (const i of items) if (i.cur) i.loss = await lossOf(S.bytes);
           const bytes = await core.mergePdfs(items.map(i => i.cur ? cur : i.bytes), (p, t) => { stop(); b.set(t, p); });
           stop();
           if (S.pdf) { await D.flush(); await D.applyBytes(bytes); } else await S.openBytes(bytes, '결합본.pdf');
-          toast(`${items.length}개 파일을 합쳤습니다`, 'ok');
+          toast(`${items.length}개 파일을 합쳤습니다${signLost(items.map(i => i.loss))}`, 'ok');
           if (dedupe.checked) setTimeout(() => import('./dup.js').then(x => x.duplicatePagesDialog({ fromMerge: true })), 200);
         } catch (e) { err(e); return false; } finally { b.close(); }
       },
     }],
   });
-  if (initial.length) await add(initial); else draw();
+  draw();
+  if (initial.length) await add(initial);
+  const cur = items.find(i => i.cur);
+  if (cur) setTimeout(async () => { cur.loss = await lossOf(S.bytes); draw(); }, 50);      // 창을 먼저 보여 준 뒤에 살핀다
 }
 
 // ======================== 압축 ========================
@@ -383,6 +400,7 @@ export async function securityDialog() {
     title: '비밀번호로 보호',
     body: [h('p', { class: 'muted' }, '비밀번호를 설정한 사본을 저장합니다. 비밀번호를 잊으면 복구할 수 없으니 꼭 기억해 두세요.'),
       row('열기 비밀번호', u), row('확인', u2), row('권한 암호', o), show,
+      h('p', { class: 'muted small' }, '권한 암호를 비우거나 열기 비밀번호와 같게 넣으면, 아래 제한을 지키도록 임의의 암호가 대신 들어갑니다(이 제한은 풀 수 없습니다). 제한을 나중에 풀려면 다른 권한 암호를 넣으세요.'),
       h('div', { class: 'perm' }, h('b', {}, '허용할 작업'), pl, cl, el),
       h('hr'), h('div', { class: 'btnrow' }, h('span', { class: 'muted small' }, '암호가 걸린 PDF를 열 때는 비밀번호를 입력하면 암호가 해제된 사본으로 열립니다.'),
         h('button', { class: 'btn small', onclick: async () => { const [f] = await pickFiles('application/pdf,.pdf'); if (f) { closeTopModal(); await S.openBytes(await readBytes(f), f.name); } } }, '암호 PDF 열기'))],
@@ -393,8 +411,7 @@ export async function securityDialog() {
         const b = busy('암호를 적용하는 중…');
         try {
           const bytes = await core.encryptPdf(await D.currentBytes(), { user: u.value, owner: o.value, print: pi.checked, copy: ci.checked, edit: ei.checked });
-          download(bytes, D.safeName('_보호'), 'application/pdf');
-          toast('비밀번호가 설정된 파일을 저장했습니다', 'ok');
+          downloadNotify(bytes, D.safeName('_보호'), 'application/pdf', '비밀번호가 설정된 파일을 저장했습니다');
         } catch (e) { err(e); return false; } finally { b.close(); }
       },
     }],
@@ -515,18 +532,18 @@ export async function extractDialog() {
         try {
           const src = await D.currentBytes();
           stop();
+          const done = `${idx.length}쪽을 저장했습니다`;
           if (split.checked && idx.length > 1) {
             const z = new window.JSZip();
             for (const [n, i] of idx.entries()) { stop(); b.set(`${n + 1} / ${idx.length}`, n / idx.length); z.file(`${baseName(S.name)}_${i + 1}쪽.pdf`, await core.extractPages(src, [i])); }
             const zip = await z.generateAsync({ type: 'blob', compression: 'STORE' });
             stop();
-            download(zip, baseName(S.name) + '_분할.zip');
+            downloadNotify(zip, baseName(S.name) + '_분할.zip', undefined, done);
           } else {
             const out = await core.extractPages(src, idx);
             stop();
-            download(out, D.safeName('_추출'), 'application/pdf');
+            downloadNotify(out, D.safeName('_추출'), 'application/pdf', done);
           }
-          toast(`${idx.length}쪽을 저장했습니다`, 'ok');
         } catch (e) { err(e); return false; } finally { b.close(); }
       },
     }],
@@ -536,10 +553,14 @@ export async function extractDialog() {
 export async function insertDialog() {
   if (!await needDoc()) return;
   let file = null;
-  const fb = h('button', { class: 'btn', onclick: async () => { const [f] = await pickFiles('application/pdf,.pdf'); if (f) { file = f; fb.textContent = f.name; } } }, 'PDF 선택');
+  const fb = h('button', { class: 'btn', onclick: async () => { const [f] = await pickFiles('application/pdf,.pdf'); if (f) { file = f; fb.textContent = f.name; check(f); } } }, 'PDF 선택');
+  const notes = h('div', { 'aria-live': 'polite' });
+  const inspect = async f => [{ name: S.name, loss: await lossOf(S.bytes) }, { name: f.name, loss: await lossOf(await readBytes(f)) }];
+  const check = async f => { const r = await inspect(f); if (file === f) notes.replaceChildren(...lossNotes(r, '삽입하면')); };
   const at = h('select', { class: 'inp' }, opt('end', '맨 뒤'), opt('start', '맨 앞'), opt('cur', `현재 페이지(${S.curPage}쪽) 뒤`));
   modal({
-    title: 'PDF 삽입', body: [row('삽입할 파일', fb), row('위치', at)],
+    title: 'PDF 삽입', body: [row('삽입할 파일', fb), row('위치', at), notes,
+      h('p', { class: 'muted small' }, '삽입한 파일의 책갈피(목차)·입력칸(양식)·링크도 함께 들어옵니다. 이름이 같은 입력칸은 삽입한 쪽 이름에 _2 같은 번호가 붙습니다.')],
     actions: [{ label: '취소' }, {
       label: '삽입', kind: 'primary', icon: 'plus', run: async () => {
         if (!file) { toast('삽입할 PDF를 선택해 주세요', 'err'); return false; }
@@ -547,8 +568,9 @@ export async function insertDialog() {
         try {
           const cur = await D.flush();
           const pos = at.value === 'end' ? S.n : at.value === 'start' ? 0 : S.curPage;
+          const lost = signLost((await inspect(file)).map(i => i.loss));
           await D.applyBytes(await core.insertPdf(cur, pos, await readBytes(file)));
-          toast('PDF를 삽입했습니다', 'ok');
+          toast('PDF를 삽입했습니다' + lost, 'ok');
         } catch (e) { err(e); return false; } finally { b.close(); }
       },
     }],
@@ -820,7 +842,7 @@ TOOLS.push(...TOOLS2);
   ['md', '마크다운으로 변환', '제목·표 구조를 살린 MD로 저장합니다.'], ['csv', '표만 CSV로 변환', '문서의 표를 CSV로 저장합니다.']].forEach(([k, label, desc]) =>
   TOOLS.push({ id: 'to-' + k, group: 'convert', label, icon: 'convert', color: '#0b7a9b', desc, doc: true, run: () => convertDialog(k), hidden: true }));
 export const PANEL = [
-  { label: 'PDF 파일변환', icon: 'convert', color: '#0b7a9b', kids: ['aimd', 'to-docx', 'to-xlsx', 'to-pptx', 'to-png', 'to-txt', 'to-html', 'to-csv', 'getimages'] },
+  { label: 'PDF 파일변환', icon: 'convert', color: '#0b7a9b', kids: ['aimd', 'askai', 'to-docx', 'to-xlsx', 'to-pptx', 'to-png', 'to-txt', 'to-html', 'to-csv', 'getimages'] },
   { id: 'edittext', label: 'PDF 편집', kids: ['edittext', 'text', 'image', 'marquee', 'whiteout'] },
   { label: 'PDF 만들기', icon: 'file', color: '#e1251b', kids: ['create', 'create-blank', 'create-text', 'create-paste'] },
   { label: '주석', icon: 'note', color: '#d4a017', kids: ['note', 'highlight', 'underline', 'strike', 'pen', 'shape', 'stamp'] },

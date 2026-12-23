@@ -33,9 +33,9 @@ export async function sendDoc(name, bytes, dirty, opts = {}) {
   const stopWatch = () => clearInterval(cancelIv);
   try {
     if (api?.openInNewWindow) {
-      const call = api.openInNewWindow(name, bytes, !!dirty, token).then(r => ({ r }), e => ({ e }));
+      const call = api.openInNewWindow(name, bytes, !!dirty, token, !!opts.locked).then(r => ({ r }), e => ({ e }));
       const x = await Promise.race([call, cancelP]);
-      if (x === 'cancel') { try { api.cancelNewWindow?.(token); } catch { /* 무시 */ } toast('취소했습니다. 원래 탭은 그대로 둡니다'); return false; }
+      if (x === 'cancel' || isCancelled()) { try { api.cancelNewWindow?.(token); } catch { /* 무시 */ } toast('취소했습니다. 원래 탭은 그대로 둡니다'); return false; }
       if (x.e) { toast('새 창을 열지 못했습니다: ' + String(x.e.message || x.e).replace(/^Error invoking remote method '[^']*': (Error: )?/, ''), 'err'); return false; }
       if (x.r && x.r.ok) return true;
       toast('새 창을 열지 못했습니다', 'err'); return false;
@@ -55,12 +55,13 @@ export async function sendDoc(name, bytes, dirty, opts = {}) {
       });
       const closeNew = () => { try { w.close(); } catch { /* 무시 */ } };
       const r1 = await wait('ready', READY_MS);
-      if (r1 === 'cancel') { closeNew(); toast('취소했습니다. 원래 탭은 그대로 둡니다'); return false; }
+      if (r1 === 'cancel' || isCancelled()) { closeNew(); toast('취소했습니다. 원래 탭은 그대로 둡니다'); return false; }
       if (r1 !== 'ok') { closeNew(); toast('새 창이 ' + READY_MS / 1000 + '초 안에 준비되지 않았습니다. 원래 탭은 그대로 둡니다. 잠시 뒤 다시 시도해 주세요', 'err'); return false; }
       const gotP = wait('got', gotMs(bytes));
-      xfer.postMessage({ t: 'doc', token, name, bytes, dirty: !!dirty });
+      xfer.postMessage({ t: 'doc', token, name, bytes, dirty: !!dirty, locked: !!opts.locked });
       const r2 = await gotP;
-      if (r2 === 'cancel') { toast('취소했습니다. 새 창에 문서가 이미 열렸을 수 있으니 확인해 주세요. 원래 탭은 그대로 둡니다'); return false; }
+      // 취소 감시 간격(0.2초) 안에 새 창의 답이 먼저 와도 취소를 지킨다
+      if (r2 === 'cancel' || isCancelled()) { toast('취소했습니다. 새 창에 문서가 이미 열렸을 수 있으니 확인해 주세요. 원래 탭은 그대로 둡니다'); return false; }
       if (r2 !== 'ok') { toast('새 창이 문서를 열었는지 확인하지 못했습니다. 원래 탭은 그대로 둡니다 (새 창에 문서가 열려 있으면 그 창을 닫아 주세요)', 'err'); return false; }
       return true;
     } finally { xfer.close(); }
@@ -78,7 +79,7 @@ function receiveWeb(openDoc) {
     const m = e.data;
     if (!m || m.t !== 'doc' || m.token !== token || done) return;
     done = true;
-    const ok = await openDoc(m.name, m.bytes instanceof Uint8Array ? m.bytes : new Uint8Array(m.bytes), m.dirty);
+    const ok = await openDoc(m.name, m.bytes instanceof Uint8Array ? m.bytes : new Uint8Array(m.bytes), m.dirty, m.locked);
     if (ok) xfer.postMessage({ t: 'got', token });
     xfer.close();
   };

@@ -90,18 +90,66 @@ export function busy(msg = '처리 중…', opts = {}) {
 
 export const fmtSize = b => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
 
+// 저장 결과를 약속으로 돌려준다: 'completed' | 'cancelled' | 'interrupted' | 'unknown'(저장 창이 없는 브라우저: 내려받기 결과를 알 수 없음)
+const pendingDl = new Map();      // 설치 앱: blob 주소 -> resolve
+export function downloadDone(d) { // 설치 앱: main 프로세스가 알려 주는 저장 결과
+  const res = pendingDl.get(d.url); pendingDl.delete(d.url);
+  const state = d.state || 'completed';
+  if (state === 'completed') savedDialog(d);
+  else if (state === 'interrupted') toast(`저장이 중단되었습니다: ${d.name || ''}. 다시 저장해 주세요`, 'err');
+  res?.(state);
+}
 export function download(data, name, mime = 'application/octet-stream') {
   if (isNative) {                                  // 안드로이드 앱: blob 앵커 다운로드가 안 되므로 앱 캐시에 쓰고 「공유/저장」 시트를 연다
     const b = busy('저장 파일을 준비하는 중…');
-    nativeSave(data, name, mime, () => b.close()).catch(e => { b.close(); console.error(e); toast('저장하지 못했습니다: ' + (e?.message || e), 'err'); });
-    return;
+    return nativeSave(data, name, mime, () => b.close()).then(ok => (ok ? 'completed' : 'cancelled'))
+      .catch(e => { b.close(); console.error(e); toast('저장하지 못했습니다: ' + (e?.message || e), 'err'); return 'interrupted'; });
   }
   const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+  // 일반 웹의 Chrome·Edge: 저장 창을 쓰면 취소와 실패를 알 수 있다 (설치 앱·안드로이드는 제외)
+  if (!window.electronAPI && window.showSaveFilePicker && !/Android/i.test(navigator.userAgent)) return pickerSave(blob, name);
+  return anchorSave(blob, name);
+}
+async function pickerSave(blob, name) {
+  const ext = /\.[A-Za-z0-9]{1,15}$/.exec(name)?.[0];
+  const type = (blob.type || '').split(';')[0] || 'application/octet-stream';
+  let file;
+  try {
+    file = await window.showSaveFilePicker({ suggestedName: name, ...(ext ? { types: [{ accept: { [type]: [ext] } }] } : {}) });
+  } catch (e) {
+    if (e?.name === 'AbortError') return 'cancelled';
+    return anchorSave(blob, name);                 // 사용자 동작 직후가 아니어서 거부되는 등: 기존 다운로드로
+  }
+  let out;
+  try {
+    out = await file.createWritable();
+    await out.write(blob);
+    await out.close();
+  } catch (e) {
+    console.error(e);
+    out?.abort().catch(() => {});
+    toast(`저장하지 못했습니다: ${file.name}. 다시 저장해 주세요`, 'err');
+    return 'interrupted';
+  }
+  savedDialog({ name: file.name, size: blob.size });
+  return 'completed';
+}
+function anchorSave(blob, name) {
   const a = h('a', { href: URL.createObjectURL(blob), download: name });
   document.body.append(a);
+  const result = window.electronAPI ? new Promise(res => pendingDl.set(a.href, res)) : Promise.resolve('unknown');
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   if (!window.electronAPI) savedDialog(null);      // 웹·폰: 저장 경로를 알 수 없으니 요청 직후 안내 (설치 앱은 저장이 끝난 뒤 main 프로세스가 알림)
+  return result;
+}
+
+// 저장한 뒤의 안내: 저장이 끝났을 때만 okMsg 를 띄운다(취소하면 취소 안내, 중단은 download 쪽에서 이미 안내). 끝났으면 true
+export async function downloadNotify(data, name, mime, okMsg) {
+  const how = await download(data, name, mime);
+  if (how === 'cancelled') toast('저장을 취소했습니다');
+  else if (how !== 'interrupted' && okMsg) toast(how === 'unknown' ? okMsg.replace('저장했습니다', '내려받기 시작했습니다') : okMsg, 'ok');   // unknown: 저장됐는지 알 수 없다
+  return how !== 'cancelled' && how !== 'interrupted';
 }
 
 // ---------- 저장 완료 창 ----------
@@ -121,11 +169,14 @@ export function savedDialog(info) {
       { label: '파일 열기', kind: 'primary', keep: true, run: async () => { const r = await api.openPath(info.path); if (r) { fail('파일을 열지 못했습니다: ' + r); return false; } } },
       { label: '폴더 열기', keep: true, run: async () => { if (!(await api.showInFolder(info.path))) { fail('폴더를 열지 못했습니다'); return false; } } },
       { label: '닫기' }];
+  } else if (info) {                                // 웹의 저장 창으로 저장을 마친 경우 (경로는 브라우저가 알려 주지 않는다)
+    body = h('p', {}, h('b', {}, '저장했습니다. '), `${info.name} (${fmtSize(info.size || 0)})`);
+    actions = [{ label: '닫기', kind: 'primary' }];
   } else {
-    body = h('p', {}, '저장을 요청했습니다. 브라우저의 다운로드 폴더를 확인하세요.');
+    body = h('p', {}, '다운로드를 시작했습니다. 브라우저의 다운로드 폴더를 확인하세요.');
     actions = [{ label: '닫기', kind: 'primary' }];
   }
-  const m = modal({ title: '저장 완료', body, actions, onClose: () => { if (savedModal === m) savedModal = null; } });
+  const m = modal({ title: info ? '저장 완료' : '다운로드', body, actions, onClose: () => { if (savedModal === m) savedModal = null; } });
   savedModal = m;
   return m;
 }

@@ -1,6 +1,6 @@
 # PDF 공작소 — 세션 인수인계 (HANDOFF)
 
-> 마지막 정리: 2026-11-25 · 현재 버전 **v1.9.1** · 이 문서만 읽어도 이어서 작업할 수 있도록 작성.
+> 마지막 정리: 2026-12-23 · 현재 버전 **v2.1.2** · 이 문서만 읽어도 이어서 작업할 수 있도록 작성.
 > 사용자와의 대화는 **항상 한국어**로 한다(영어로 답했다가 지적받은 적 있음). 사용자는 비개발자 관점에서 화면·동작을 캡처로 알려 주는 방식으로 피드백한다.
 
 ## 1. 한눈에
@@ -37,7 +37,11 @@
 | 1.8.1 | 홈 최근 파일: 위쪽 「전체 지우기」(별표는 기본 유지)와 「선택」(체크박스 선택 삭제, `home.js` selecting/selected, `recent.js` removeMany·clearRecent(includeStar)) |
 | 1.9.0 | **모자이크 가리기**(교정 도구의 가리는 방식 선택, `pdfcore.js` pixelate·mosaicTile), **저장 때 원본 잔존 수정**(`finalizeSave`·`pruneUnreachable`·`detachPageLinks`로 모든 저장 경로 정리, 쪽 삭제·추출·순서·합치기·교정에서 고아 쪽이 남던 문제), OCR·교정 경합 잠금(`D.withDocLock`), 「글자만 제거」 기본값을 그림 방식으로 |
 | 1.9.1 | **복합기 스캔 PDF(CCITT·JBIG2) 글자·표가 안 보이던 문제 수정**: pdf.js 6.x 는 해독기를 wasm 으로 따로 받아 쓰므로 `vendor/pdfjs/wasm/`(jbig2·openjpeg·qcms)를 추가하고 `doc.js`에서 `wasmUrl`·`cMapUrl`·`standardFontDataUrl`을 절대 주소(`PJS`)로 넘김(상대 경로는 작업 스레드 기준으로 풀려 못 찾음) |
-| **2.0.0(2026-11-30)** | **분할 확장**(`split.js`: 6방식·가위 미리보기), **책 보기**(`viewer.js` layout book·rtl), **인쇄 고도화**(`printcore.js` 사본 엔진·타일, `printdlg.js` 대화상자), **새 창·탭 분리**(`winlink.js`, `desktop/main.js`·`preload.js`). 설계: plan.md·research.md, 현황: progress.md. 버전 번호(version.json·package.json)는 아직 안 올림, 릴리스 결정 전 |
+| **2.0.0(2026-11-30)** | **분할 확장**(`split.js`: 6방식·가위 미리보기), **책 보기**(`viewer.js` layout book·rtl), **인쇄 고도화**(`printcore.js` 사본 엔진·타일, `printdlg.js` 대화상자), **새 창·탭 분리**(`winlink.js`, `desktop/main.js`·`preload.js`). 설계: plan.md·research.md, 현황: progress.md. 릴리스함 |
+| 2.0.1~2.0.2 | 도장 만들기, 양식 칸 글자 편집, 메모 겹침 수정, 자동 업데이트 내려받기 4방식, Play 스토어 준비(AAB·개인정보 안내·아이콘·스크린샷) |
+| 2.1.0 | 본문·글자 서식 막대 상시 표시, 같은 서식 찾기, 고친 글자 다시 고치기, 영역 선택·복사·붙여넣기, 단축키와 툴팁 |
+| 2.1.1 | 메모 배경색·투명도 |
+| 2.1.2 | **설치 앱 인쇄를 앱 안 「프린터 선택」 + 무대화상자 인쇄로 교체**(`js/printnative.js`, `desktop/main.js` `list-printers`·`print-pages`·`cancel-print`), 진행창 취소 버튼은 취소를 처리하는 호출에만(`busy(msg,{cancellable|stoppable|onCancel})`), 암호창 가림·글자 재편집 이력·영역 복사(교정 노출)·업데이트 취소 등 수정 |
 
 ## 3. 코드 지도 (`js/`)
 - `main.js` 진입점. **문서 탭 관리**(`docs[]`, `activeId`, `stashActive/switchTo/closeTab`), `S.docId()`, `S.applyToDoc(docId, fn, {pages})`(보고 있지 않은 탭에도 결과 적용), 홈 카드, 저장/공유, 기본 앱 안내 대화상자, 단축키
@@ -55,7 +59,10 @@
 - `desktop/main.js` Electron 메인: `app://pdf/` 프로토콜, **자동 업데이트**(`install-update`: 3회 재시도·MZ 검사·spawn 재시도→openPath→cmd start→폴더 열기, `update.log`), `registerAssociations`(HKCU 기본 앱 등록), 창 닫기 확인(`will-prevent-unload`), 단일 인스턴스
 - **v2.0**: `split.js` 분할 계획 계산(planOne·planFixed·planEven·planRange·planBookmarks·planBySize)과 새 대화상자 `splitDialog`(가위 미리보기). `tools2.js splitDialog`/`printDoc` 은 이제 `split.js`/`printdlg.js` 를 동적 import 하는 얇은 진입점이고 옛 구현은 `splitDialogLegacy`·`printDocLegacy`(롤백·폴백용, printdlg.js 불러오기 실패 시 자동 폴백). `printcore.js` 인쇄 사본 엔진(설정 → 인쇄용 PDF 바이트 + 쪽 지도, 인터페이스는 tests/v2/print/INTERFACE.md), `printdlg.js`(+`css/printdlg.css`) 인쇄 대화상자 `printDialog`. `winlink.js`(+`css/winlink.css`) 새 창 전달·탭 끌어내기·창 동기, `main.js moveToNewWindow`(`tabs` 객체로 메뉴에 노출), `desktop/main.js`·`preload.js` 새 창 IPC. 책 보기는 `viewer.js`(`isBook`, `setLayoutOpt('rtl')`, layout 키 `book`)와 `css/book.css`, 키 처리는 `main.js`.
 
+- **2.1.x 추가**: `printnative.js`(설치 앱 인쇄: pdf.js 로 200dpi JPEG → 메인의 숨은 창 → `print({silent:true})`). 안드로이드 빌드는 `android-app/build_apk.py`(APK+AAB, 서명 키는 저장소 밖), Play 자료는 `android-app/play/`.
+
 ## 4. 핵심 설계 메모
+- **설치 앱 인쇄**: Windows 인쇄 창은 Electron 앱의 미리보기를 지원하지 않아 쓰지 않는다. 미리보기는 `printdlg.js` 화면이 담당. 첫 쪽과 가로·세로가 다른 쪽은 90도 돌려 같은 용지에 맞춘다. 용지함·인쇄 품질 선택은 없다(프린터 기본값).
 - **편집 모델**: 편집은 페이지 좌표(pt, 왼쪽 위 원점) 오버레이 개체(`S.overlays[pageIndex]`)로 쌓고 저장/구조 변경 때 `flatten`으로 PDF에 굽는다. 이력 스냅숏 `{bytes, ov}`.
 - **본문 수정** = 화이트박스(`whiteout.edit`) + 새 텍스트 개체. flatten 때 `stripPageText`가 원본 글자 출력(Tj/TJ)을 실제 제거(글자가 줄 안에서 시작하는 것만). 교정(`redact`)도 같은 경로.
 - **모자이크 교정**(1.9.0 출시) = `redact` 개체에 `mosaic:1|2|3`(약하게·보통·강하게). `doc.js flattenAll`이 모자이크를 뺀 개체를 굽고 그 쪽을 `core2.rasterizePages(…, mos)`로 그림으로 다시 만들며 `pdfcore.pixelate`(칸 = max(최소 5·7·10pt, 짧은 변/4·3·2), 칸 평균색)로 픽셀화한다. 저장·flush·다른 탭 적용(`main.js applyToDoc`)도 같은 경로라 적용 전 저장해도 원본이 남지 않는다. 화면 미리보기는 `viewer.js mosaicPreview`(쪽 캔버스에서 떠서 같은 칸 크기). 교정 적용은 `D.bake`로 실행 취소 한 번에 돌아간다.
@@ -67,7 +74,7 @@
 ## 5. 개발·검증 방법과 함정 (중요)
 - **브라우저 패널이 숨겨지면** pdf.js 렌더·타이머가 멈춘다 → 검증 스크립트 첫 줄 `window.requestAnimationFrame = cb => setTimeout(cb,0)`, 긴 대기 전에 `tabs_select`, 한 호출은 45초 이내로 쪼갠다.
 - **모듈 캐시**: 로컬에서 JS를 고친 뒤 같은 origin에서 reload 해도 이전 모듈이 남는 일이 잦다 → 서비스워커 해제·`caches` 삭제·`fetch(url,{cache:'reload'})` 후 **다른 URL(`?t=…` 또는 127.0.0.1)로 이동**해서 다시 열기. 그래도 안 되면 `import('/js/x.js?v='+Date.now())`로 직접 시험.
-- 셸 도구의 **큰 heredoc(≈8KB↑)은 잘리고 `\\`가 `\`로 줄어든다**(정규식 `\n`이 실제 줄바꿈이 되어 문법 오류가 난 적 있음) → 긴 패치는 Write 도구로 `.py`를 만든 뒤 실행하고, 정규식 있는 JS는 Edit 도구로 고친다. JS 수정 뒤에는 항상 `node --check`.
+- 셸 도구의 **큰 heredoc(≈8KB↑)은 잘리고 `\\`가 `\`로 줄어든다**(정규식 `\n`이 실제 줄바꿈이 되어 문법 오류가 난 적 있음) → 긴 패치는 Write 도구로 `.py`를 만든 뒤 실행하고, 정규식 있는 JS는 Edit 도구로 고친다. JS 수정 뒤에는 항상 `node --input-type=module --check < 파일`.
 - pdf-lib 최소화 빌드는 클래스 이름이 난독화돼 `constructor.name` 비교 불가 → `instanceof`.
 - pdf.js constructPath 인자는 `[paintOp, [path데이터], minMax]`. pdf.js 5+의 `Uint8Array.toHex` 문제로 호환(legacy) 빌드를 vendor에 둠.
 - 기존 CSS 클래스 충돌 주의: `.tn`(썸네일 번호, absolute), `.sw`(색 견본)와 새 요소가 겹친 적 있음.
@@ -78,6 +85,9 @@
 - **Electron 설치본 시험 방법**: 빌드(`desktop/build.py`)가 `%TEMP%\pdfg-build` 에 electron 을 두므로 `dist/win-unpacked/PDF 공작소.exe` 를 `--user-data-dir=임시폴더 --remote-debugging-port=9342 [PDF 경로]` 로 띄우고, Node 의 `WebSocket` 으로 CDP(`Runtime.evaluate`, `Page.captureScreenshot`)를 쓴다. PDF 경로를 인자로 주면 앱이 그 파일을 자동으로 연다. 네이티브 저장 대화상자는 자동화가 안 돼 「저장→완료 창」 흐름은 못 봤다.
 - 릴리스 직전 점검표는 README 「새 버전 내는 방법」 참고. 설치 빌드 실패 시 **릴리스 금지**.
 - **v2.0 함정**: (1) `sw.js` 의 `cache.addAll(CORE)` 는 목록의 파일이 하나라도 없으면 설치 전체가 실패하므로, 새 JS·CSS 를 목록에 넣으면 파일이 실제로 있어야 한다. (2) 인쇄는 웹이 프린터 설정(양면·매수)을 제어하지 못하고, 브라우저 인쇄 창의 「배율」이 사본의 실제 용지 크기를 줄일 수 있어 안내 문구가 필수. (3) `printcore` 의 방향 강제는 용지 방향만 바꾸고 내용은 돌리지 않는다. 외부 주석은 Print 표시 있는 것만 굽는다. (4) `desktop/build.py` 는 프로젝트 폴더를 통째로 복사하므로 `tests`(합성 100MB PDF 포함)를 제외하도록 했다(`skip`). 새 폴더를 만들면 설치본에 들어가는지 확인. (5) 새 창으로 옮긴 탭은 실행 취소 이력이 넘어가지 않고, 창마다 업데이트 안내가 중복될 수 있다. (6) 메뉴 「새 창에서 열기」는 PC 폭(820px 초과)에서만 보인다.
+
+- **APK 빌드**: MS Store 별칭 python 은 AppData 가 가상화돼 SDK 를 못 찾는다 → `%LOCALAPPDATA%\Python\pythoncore-*\python.exe` 를 직접 쓴다. 임시 작업 폴더가 지워진 뒤 첫 빌드는 10분을 넘길 수 있으니 백그라운드로 돌린다. C: 여유가 1GB 아래면 gradle 이 실패한다.
+- **Electron 인쇄를 무대화상자로 시험**: 설치 폴더를 임시 폴더에 복사해 `resources/app` 에 감싸는 main 을 넣고 `webContents.print` 를 `printToPDF` 로 바꿔치기한다(종이·창 없음). `app.isPackaged` 와 `reg.exe` 호출은 막아야 레지스트리를 건드리지 않는다.
 
 ## 6. 사용자 요구·결정 사항 (대화에서 나온 것)
 - 어도비 아크로벳처럼 직관적이고 폰·PC 둘 다. 사용자가 보낸 아크로벳 캡처(도구 목록, 보기→페이지 표시 등)는 **그대로 구현**하는 것이 원칙(도구 패널 순서·메뉴 구성).
@@ -107,12 +117,20 @@
 - 독립 검증: 변환·표 인식(1~3단계)은 독립 검증자 1회, 교정·모자이크는 2회 거쳤고 그 뒤 수정은 기계 검사(작성자 자체 판정)로 닫았다. 모자이크 안내 화면 사진(소개서)은 최종 문구 수정 전에 찍은 것이다.
 - **v2.0 못 본 것**: 실제 프린터 출력, 브라우저 인쇄 창의 축소 여부(크롬·엣지·설치본), 짧은 변 뒤집기가 프린터에서 맞는지. 폰·설치본·수백 쪽에서의 분할 성능, 분할 결과로 하위 책갈피 이동·ZIP 선택. 책 보기: 실제 터치·폰, 쪽 크기가 서로 다른 문서. 새 창: 실제 창 밖 끌기, 닫기 확인창, 실제 휠 스크롤, 편집 개체 있는 탭 이동, 설치본 Electron 실행(빌드 안 함). 모든 담당의 자체 시험은 판정 전이며 독립 검증 대기. 인쇄 안내 문구는 Opus 검증 전.
 
+- **2.1.2 못 본 것**: 실제 종이 출력(크기·방향·여백), 양면·흑백 옵션의 실제 적용, 폰의 손가락 확대·키보드. 도형 복사 후 창을 다녀오면 예전 시스템 클립보드가 먼저 붙던 문제는 표식(`clip.sys`, 보이지 않는 글자)으로 고쳤다(배포 전, 가짜 클립보드로만 확인). 취소 경로(추출·나누기·교정 검색·새 창·압축·배경 정리)는 화면 없는 Edge 로 확인했고 작성자 자체 판정이다. 설치 앱의 새 창 취소는 실행하지 못했다.
+
 ## 8. 자주 쓰는 명령
 ```bash
 # 문법 확인(JS 수정 후)
-cp js/파일.js /tmp/x.mjs && node --check /tmp/x.mjs
+node --input-type=module --check < js/파일.js   # node --check js/파일.js 는 ES 모듈 오류를 통과시킬 수 있다
 # 설치 파일 빌드(영문 임시 폴더에서) — 실패 시 몇 초 뒤 재시도
 python desktop/build.py
 # 릴리스(빌드·버전 확인 후)
 gh release create vX.Y.Z /tmp/PDF-Gongjakso-Setup.exe --repo GCODE77/PDF --title "PDF 공작소 vX.Y.Z" --latest --notes "..."
 ```
+
+## v2.2.0 (2026-12-23)
+- 「AI에게 물어보기」: js/askai.js. 앱은 문서를 보내지 않고, 사용자가 복사하거나 .md 로 저장해 AI에 넣는다. 확인 창 뒤에만 AI 주소를 연다(주소에 글, 질문, 파일 이름 금지). 웹, 설치 앱, 안드로이드. 안드로이드 실기기 미확인.
+- 저장 취소 판정, 입력 중 저장, OCR 중 추가 개체 유지, 쪽 순서 변경 시 책갈피·입력칸 유지, 암호 PDF 는 최근 파일 제외, 권한 암호 처리.
+- 파일 합치기와 삽입: 책갈피, 입력칸, 링크, 문서 정보, 레이어, 문서 스크립트 유지. 남지 않는 것: 전자서명 유효성, XFA, 태그, 뒤 파일의 첨부. 삭제·삽입 시 쪽 번호 표기 제거. (앞 절의 「목차 제목은 남는다」류 설명은 삭제한 쪽의 책갈피를 지우는 것으로 바뀜)
+- 미확인: 실제 AI 사이트 붙여넣기, 설치 앱 저장 창, Acrobat, 안드로이드 기기.

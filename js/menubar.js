@@ -17,7 +17,7 @@ function aboutDialog() {
     body: h('div', { class: 'about' },
       h('img', { src: 'icons/icon-192.png', width: 84, height: 84, alt: '' }),
       h('h3', {}, APP.name), h('p', { class: 'muted' }, `버전 ${APP.version}`),
-      h('p', {}, 'PDF 편집 · 변환 · 서명 · 압축 · OCR을 폰과 PC에서.', h('br'), '모든 처리는 이 기기 안에서만 이루어지며 파일은 외부로 전송되지 않습니다.'),
+      h('p', {}, 'PDF 편집 · 변환 · 서명 · 압축 · OCR을 폰과 PC에서.', h('br'), '모든 처리는 이 기기 안에서 이루어지며 앱은 파일을 외부로 보내지 않습니다.'),
       h('p', { class: 'copy' }, `© ${APP.year} ${APP.owner}. All rights reserved.`),
       h('details', {}, h('summary', {}, '오픈소스 라이선스'),
         h('ul', { class: 'oss' },
@@ -100,7 +100,7 @@ export function initMenu(ctx) {
       { t: '다른 이름으로 저장…', i: 'saveas', s: 'Shift+Ctrl+S', d: 1, f: doc(ctx.save) },
       { t: '내보내기 (다른 형식으로 변환)', i: 'share', d: 1, sub: () => [
         ['docx', 'Word (DOCX)'], ['xlsx', '엑셀 (XLSX)'], ['pptx', 'PowerPoint (PPTX)'], ['png', '이미지 (PNG·JPG)'], ['txt', '텍스트 (TXT)'], ['html', '웹 페이지 (HTML)'], ['csv', '표만 (CSV)'],
-      ].map(([k, t]) => ({ t, f: () => convertDialog(k) })).concat(['-', { t: 'AI용 마크다운 (.md · 여러 파일 가능)…', f: T2.aiMarkdownDialog }, { t: 'PDF 안의 이미지 꺼내기…', i: 'image', f: T2.extractImagesDialog }]) },
+      ].map(([k, t]) => ({ t, f: () => convertDialog(k) })).concat(['-', { t: 'AI용 마크다운 (.md · 여러 파일 가능)…', f: T2.aiMarkdownDialog }, { t: 'AI에게 물어보기…', i: 'send', f: () => T2.askAiDialog() }, { t: 'PDF 안의 이미지 꺼내기…', i: 'image', f: T2.extractImagesDialog }]) },
       { t: '공유…', i: 'send', d: 1, f: doc(() => $('#btnShare').click()) },
       '-',
       ...(V.isPhone() || !ctx.tabs?.moveToNewWindow ? [] : [{ t: '새 창에서 열기', i: 'newwin', d: 1, f: doc(() => ctx.tabs.moveToNewWindow(ctx.tabs.list().find(x => x.active)?.id)) }]),

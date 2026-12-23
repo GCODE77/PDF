@@ -1,5 +1,5 @@
 // 추가 기능 대화상자: 머리글·쪽번호 · 자르기 · 나누기 · 속성 · 이미지 추출 · 만들기 · 양식 · 교정 · 서명/주석 요청 · 인쇄 · 소리내어 읽기 (© 2026 GLORY KIM)
-import { S, h, icon, toast, busy, modal, closeTopModal, download, pickFiles, readBytes, baseName, fmtSize } from './state.js';
+import { S, h, icon, toast, busy, modal, closeTopModal, download, downloadNotify, pickFiles, readBytes, baseName, fmtSize } from './state.js';
 import * as core from './pdfcore.js';
 import * as c2 from './core2.js';
 import * as D from './doc.js';
@@ -11,6 +11,7 @@ import { orientDialog } from './orient.js';
 import { duplicatePagesDialog } from './dup.js';
 import { aiMarkdownDialog } from './aimd.js';
 import { isNative } from './native.js';
+import { askAiDialog } from './askai.js';
 
 const MM = 72 / 25.4;
 const inp = (attrs = {}) => h('input', { class: 'inp', ...attrs });
@@ -121,8 +122,7 @@ export async function splitDialogLegacy() {
           const base = baseName(S.name);
           const z = new window.JSZip();
           parts.forEach((p, i) => z.file(`${base}_${String(i + 1).padStart(2, '0')}(${p.pages[0] + 1}-${p.pages[p.pages.length - 1] + 1}쪽).pdf`, p.bytes));
-          download(await z.generateAsync({ type: 'blob', compression: 'STORE' }), base + '_나눔.zip');
-          toast(`${parts.length}개 파일로 나눴습니다`, 'ok');
+          downloadNotify(await z.generateAsync({ type: 'blob', compression: 'STORE' }), base + '_나눔.zip', undefined, `${parts.length}개 파일로 나눴습니다`);
         } catch (e) { err(e); return false; } finally { bz.close(); }
       },
     }],
@@ -172,9 +172,9 @@ export async function extractImagesDialog() {
             for (const b of a.blocks) if (b.type === 'img' && !seen.has(b.data)) { seen.add(b.data); files.push([`${baseName(S.name)}_${String(idx[n] + 1).padStart(3, '0')}_${files.length + 1}.${b.data.ext === 'jpeg' ? 'jpg' : 'png'}`, b.data.data]); }
           }
           if (!files.length) throw new Error('꺼낼 그림을 찾지 못했습니다');
-          if (files.length === 1) download(files[0][1], files[0][0], files[0][0].endsWith('jpg') ? 'image/jpeg' : 'image/png');
-          else { const z = new window.JSZip(); files.forEach(([n, d]) => z.file(n, d)); download(await z.generateAsync({ type: 'blob', compression: 'STORE' }), baseName(S.name) + '_그림.zip'); }
-          toast(`그림 ${files.length}개를 저장했습니다`, 'ok');
+          const done = `그림 ${files.length}개를 저장했습니다`;
+          if (files.length === 1) downloadNotify(files[0][1], files[0][0], files[0][0].endsWith('jpg') ? 'image/jpeg' : 'image/png', done);
+          else { const z = new window.JSZip(); files.forEach(([n, d]) => z.file(n, d)); downloadNotify(await z.generateAsync({ type: 'blob', compression: 'STORE' }), baseName(S.name) + '_그림.zip', undefined, done); }
         } catch (e) { err(e); return false; } finally { bz.close(); }
       },
     }],
@@ -533,9 +533,9 @@ function sendDialog(kind) {
         try {
           if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: subject, text: note.value }); return; }
         } catch (e) { if (e.name === 'AbortError') return; }
-        download(bytes, file.name, 'application/pdf');
+        if (!await downloadNotify(bytes, file.name, 'application/pdf')) return;      // 저장을 취소했으면 메일 창도 열지 않는다
         location.href = `mailto:${encodeURIComponent(to.value)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(note.value + '\n\n(방금 내려받은 PDF 파일을 첨부해 주세요)')}`;
-        toast('PDF를 저장하고 메일 작성 창을 열었습니다. 저장된 파일을 첨부해 보내세요', 'ok');
+        toast('메일 작성 창을 열었습니다. 방금 받은 PDF 파일을 첨부해 보내세요', 'ok');
       },
     }],
   });
@@ -616,6 +616,7 @@ export const TOOLS2 = [
   T('autorotate', 'page', '뒤집힌 페이지 자동 바로잡기', 'rotr', '#16a34a', '거꾸로·옆으로 누운 쪽을 찾아 똑바로 돌립니다.', orientDialog),
   T('duppages', 'page', '중복 페이지 찾아 삭제', 'copy', '#dc2626', '같은 쪽이 여러 번 들어 있으면 하나만 남깁니다.', () => duplicatePagesDialog()),
   T('aimd', 'convert', 'AI용 마크다운 변환', 'convert', '#0b7a9b', 'PDF를 AI가 읽기 좋은 마크다운(.md)으로. 여러 파일도 한 번에.', aiMarkdownDialog, { doc: false, home: 'AI용 마크다운' }),
+  T('askai', 'convert', 'AI에게 물어보기', 'send', '#0b7a9b', '질문과 문서 글을 만들어 복사하거나 저장하고 AI를 엽니다.', () => askAiDialog()),
   T('delpages', 'page', '페이지 삭제', 'trash', '#dc2626', '필요 없는 쪽을 지웁니다.', deleteDialog),
   T('split', 'page', 'PDF 나누기', 'split', '#0e7490', '여러 파일로 쪼갭니다.', splitDialog),
   T('crop', 'page', '쪽 자르기', 'crop', '#16a34a', '여백을 잘라 냅니다.', cropDialog),
@@ -627,4 +628,4 @@ export const TOOLS2 = [
   T('create-text', 'convert', '글로 PDF 만들기', 'file', '#e1251b', '입력하거나 붙여넣은 글을 PDF로.', createTextDialog, { doc: false }),
   T('create-paste', 'convert', '클립보드에서 만들기', 'image', '#e1251b', '복사한 이미지를 PDF로.', pasteImageDialog, { doc: false }),
 ];
-export { FIELD_KINDS, blankPagesDialog, orientDialog, duplicatePagesDialog, aiMarkdownDialog };
+export { FIELD_KINDS, blankPagesDialog, orientDialog, duplicatePagesDialog, aiMarkdownDialog, askAiDialog };

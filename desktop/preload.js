@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDownloadDone: cb => ipcRenderer.on('download-done', (_e, d) => cb(d)),
   openPath: p => ipcRenderer.invoke('open-path', p),
   showInFolder: p => ipcRenderer.invoke('show-in-folder', p),
-  openInNewWindow: (name, bytes, dirty, token) => ipcRenderer.invoke('open-in-new-window', { name, bytes, dirty, token }),
+  openInNewWindow: (name, bytes, dirty, token, locked) => ipcRenderer.invoke('open-in-new-window', { name, bytes, dirty, token, locked }),
   cancelNewWindow: token => ipcRenderer.invoke('cancel-new-window', String(token || '')),
   listPrinters: () => ipcRenderer.invoke('list-printers'),
   printPages: job => ipcRenderer.invoke('print-pages', job),

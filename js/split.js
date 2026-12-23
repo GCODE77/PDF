@@ -250,7 +250,7 @@ function ensureCss() {
 // 진입점: await splitDialog() → {close, state(), groups(), names()} (연결 쪽은 반환값을 안 써도 된다)
 export async function splitDialog() {
   const ST = await import('./state.js');
-  const { S, h, toast, busy, modal, download, baseName, fmtSize } = ST;
+  const { S, h, toast, busy, modal, downloadNotify, baseName, fmtSize } = ST;
   const T = await import('./tools.js');
   const D = await import('./doc.js');
   const core = await import('./pdfcore.js');
@@ -489,8 +489,7 @@ export async function splitDialog() {
           bz.set('ZIP으로 묶는 중…', 0.99);
           const zip = await z.generateAsync({ type: 'blob', compression: 'STORE' });
           if (bz.cancelled) { toast('저장을 취소했습니다'); return false; }
-          download(zip, base + '_나눔.zip');
-          toast(`${total}개 파일로 나눴습니다`, 'ok');
+          downloadNotify(zip, base + '_나눔.zip', undefined, `${total}개 파일로 나눴습니다`);
         } catch (e) { T.err(e); return false; } finally { bz.close(); }
       },
     }],

@@ -1,5 +1,5 @@
 // 왼쪽 패널(페이지 · 목차 · 검색) + 페이지 정리 화면
-import { S, $, $$, h, icon, on, emit, toast, busy, modal, parseRange, download, pickFiles, readBytes } from './state.js';
+import { S, $, $$, h, icon, on, emit, toast, busy, modal, parseRange, downloadNotify, pickFiles, readBytes } from './state.js';
 import * as core from './pdfcore.js';
 import * as D from './doc.js';
 import * as V from './viewer.js';
@@ -389,8 +389,7 @@ export async function openOrganizer({ mode } = {}) {
     const bb = busy('선택한 페이지를 추출하는 중…');
     try {
       const bytes = await core.applyPlan(view, list.map(x => ({ src: x.src, rot: x.rot })));
-      download(bytes, D.safeName('_추출'), 'application/pdf');
-      toast(`${list.length}쪽을 PDF로 저장했습니다`, 'ok');
+      downloadNotify(bytes, D.safeName('_추출'), 'application/pdf', `${list.length}쪽을 PDF로 저장했습니다`);
     } finally { bb.close(); }
   }
   async function apply() {

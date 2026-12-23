@@ -1,5 +1,5 @@
 {
- "version": "2.1.2",
- "notes": "설치 앱 인쇄 수정(앱에서 프린터 선택, 취소 가능), 암호 PDF 열기·글자 재편집·영역 복사·붙여넣기·업데이트 취소 등 오류 수정",
+ "version": "2.2.0",
+ "notes": "AI에게 물어보기 추가, 저장 취소·입력 중 저장·쪽 순서 변경·파일 합치기와 삽입의 책갈피와 입력칸·권한 암호 PDF 등 오류 수정",
  "setup": "https://github.com/GCODE77/PDF/releases/latest/download/PDF-Gongjakso-Setup.exe"
 }

@@ -27,6 +27,17 @@ let gen = 0, pointerDown = false;
 const scale = () => S.zoom * FS;
 export const isPhone = () => matchMedia('(max-width: 820px)').matches;
 
+// 입력 중인 것을 확정하는 함수들: 저장·flush·currentBytes 앞에서 D.commitEditing() 이 부른다
+let textDone = null, fieldDone = null, lineSaving = Promise.resolve();
+S.commitEditing = async () => {
+  const a = document.activeElement;
+  if (a && barEl?.contains(a)) a.blur();        // 서식 막대 입력칸에 치던 값 먼저 반영(change)
+  textDone?.();
+  fieldDone?.();
+  lineFmt?.commit();
+  await lineSaving;
+};
+
 // ======================== 초기화 ========================
 export async function initViewer() {
   viewerEl = $('#viewer'); pagesEl = $('#pages'); barEl = $('#objbar');
@@ -666,8 +677,11 @@ function editField(el, o) {
   if (el.querySelector(':scope > .finp')) return;
   const key = o.kind === 'text' ? 'value' : 'name';
   const inp = h('input', { class: 'finp', value: o[key] || '', placeholder: key === 'value' ? '칸에 미리 적을 글자 (비워도 됨)' : '칸 이름' });
+  let closed = false;
   const done = save => {
-    if (!inp.isConnected) return;
+    if (fieldDone === commit) fieldDone = null;
+    if (closed || !inp.isConnected) return;
+    closed = true;                         // remove() 가 blur 를 내어 다시 들어오는 것을 막는다
     const v = inp.value; inp.remove();
     if (save && v !== (o[key] || '')) { D.snap(); o[key] = v; S.dirty = true; }
     styleObj(el, o); updateBar();
@@ -676,6 +690,8 @@ function editField(el, o) {
   inp.addEventListener('pointerdown', ev => ev.stopPropagation());
   inp.addEventListener('dblclick', ev => ev.stopPropagation());
   inp.addEventListener('blur', () => done(true));
+  const commit = () => done(true);
+  fieldDone = commit;
   el.append(inp); select(o.id, +el.dataset.page); inp.focus(); inp.select();
 }
 
@@ -799,6 +815,7 @@ function editText(el, o) {
   const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
   const paste = ev => { ev.preventDefault(); document.execCommand('insertText', false, ev.clipboardData.getData('text/plain')); };
   const done = () => {
+    if (textDone === done) textDone = null;
     el.removeEventListener('blur', done); el.removeEventListener('paste', paste); el.removeEventListener('keydown', esc);
     el.contentEditable = 'false'; el.classList.remove('editing');
     const text = el.innerText.replace(/\n+$/, '');
@@ -823,6 +840,7 @@ function editText(el, o) {
   el.addEventListener('paste', paste);
   el.addEventListener('blur', done);
   el.addEventListener('keydown', esc);
+  textDone = done;
 }
 
 // ---------- 페이지에서 직접 만들기 ----------
@@ -969,8 +987,11 @@ function startLineEdit(i, ln, key, el, ev0) {
   r.collapse(true);
   sel.addRange(r);
   let cancelled = false, confirmed = false, done = false;
-  const finish = async () => {
+  const finish = () => {
     if (done) return; done = true;
+    lineSaving = apply().catch(e => { console.error(e); toast('고친 글자를 넣지 못했습니다', 'err'); });
+  };
+  const apply = async () => {
     document.removeEventListener('pointerdown', outside, true);
     const f = fmt;
     lineFmt = null; lineEl = null; updateBar();
@@ -1204,7 +1225,11 @@ export function copySelected(cut) {
   if (!f) { if (!cut) copyTextSelection(); return; }     // 고른 개체가 없으면 화면에서 드래그한 글자를 복사
   const o = JSON.parse(JSON.stringify(f.o));
   clip = { kind: 'obj', o, img: o.img ? S.imgs[o.img] : null, t: Date.now() };
-  try { if (o.type === 'text') navigator.clipboard?.writeText?.(o.text); } catch { /* 시스템 클립보드 불가 */ }
+  // 시스템 클립보드에 남긴 글을 기억해 둔다. 창을 다녀와도 그대로면 앱에서 복사한 개체를 붙인다. 글·그림이 없는 개체는 보이지 않는 표식을 남긴다
+  if (!o.img) {
+    clip.sys = o.type === 'text' ? o.text : '\u2063pdfg-' + clip.t;
+    try { navigator.clipboard?.writeText?.(clip.sys)?.catch(() => {}); } catch { /* 시스템 클립보드 불가 */ }
+  }
   if (o.img && S.imgs[o.img]) loadImg(S.imgs[o.img]).then(im => { const cv = h('canvas'); cv.width = im.naturalWidth; cv.height = im.naturalHeight; cv.getContext('2d').drawImage(im, 0, 0); toSystemClipboard(cv); }).catch(() => {});
   if (cut) removeSelected();
   toast(cut ? '잘라냈습니다. 원하는 곳에 붙여넣으세요' : '복사했습니다. 원하는 곳에 붙여넣으세요', 'ok');
@@ -1241,16 +1266,18 @@ async function pasteSystem(dt, quiet) {
     if (dt) {
       const f = [...(dt.files || [])].find(x => x.type.startsWith('image/'));
       if (f) { await addImageFile(f); return true; }
-      const t = dt.getData('text/plain'); if (t?.trim()) { addTextAtCenter(t); return true; }
+      const t = dt.getData('text/plain'); if (isOurs(t)) return pasteOurs(); if (t?.trim()) { addTextAtCenter(t); return true; }
       return false;
     }
     const items = await navigator.clipboard.read();
     for (const it of items) { const ty = it.types.find(x => x.startsWith('image/')); if (ty) { await addImageFile(await it.getType(ty)); return true; } }
-    const t = await navigator.clipboard.readText(); if (t?.trim()) { addTextAtCenter(t); return true; }
+    const t = await navigator.clipboard.readText(); if (isOurs(t)) return pasteOurs(); if (t?.trim()) { addTextAtCenter(t); return true; }
   } catch { /* 권한 없음 */ }
   if (!quiet) toast('붙여넣을 내용이 없습니다. 다른 곳에서 먼저 복사해 주세요');
   return false;
 }
+const isOurs = t => !!clip?.sys && !!t && t.replace(/\r\n/g, '\n') === clip.sys;   // Windows 는 줄바꿈을 CRLF 로 바꿔 돌려준다
+async function pasteOurs() { clip.stale = false; await pasteClip(); return true; }
 async function addImageFile(blob) {
   const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
   const im = await loadImg(url);
